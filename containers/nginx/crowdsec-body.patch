@@ -1,8 +1,7 @@
 # CrowdSec lua-cs-bouncer PR 163 and the native body-framing check for this image.
 --- crowdsec.lua
 +++ crowdsec.lua
-@@ -35,13 +35,6 @@
- local REMEDIATION_API_KEY_HEADER = 'x-api-key'
+@@ -36,11 +36,4 @@
  local METRICS_PERIOD = 900
  
 -local METHODS_WITH_BODY = {
@@ -14,9 +13,7 @@
 -
  -- chunk size used when streaming a file-backed request body to the appsec.
  -- same value as lua-resty-http's own default reader chunk: few enough syscalls, small enough allocations.
- local BODY_CHUNK_SIZE = 65536
-@@ -354,6 +347,27 @@
- end
+@@ -355,4 +348,25 @@
  
  
 +--- whether ngx.req.read_body() can be called on the current request.
@@ -42,9 +39,7 @@
 +
  --- read the request body to forward it to the appsec.
  --- a body that nginx kept in memory is returned as-is, a body it buffered to a temporary file is
- --- returned as an iterator that lua-resty-http pumps chunk by chunk: such a body can be arbitrarily
-@@ -364,12 +378,10 @@
- --- @return function|nil: cleanup, to call once the appsec request is done
+@@ -365,10 +379,8 @@
  local function get_body()
  
 -  -- the LUA module requires a content-length header to read a body for HTTP 2/3 requests, although it's not mandatory.
@@ -59,13 +54,13 @@
 +    return nil, 0, ngx.var.request_may_have_body ~= "", nil
    end
    ngx.req.read_body()
- 
-@@ -388,4 +400,4 @@
+@@ -388,5 +400,5 @@
    if fh == nil then
      ngx.log(ngx.ERR, "failed to open request body file " .. bodyfile .. ": " .. (err or "unknown"))
 -    return nil, 0, false, nil
 +    return nil, 0, true, nil
    end
+ 
 @@ -394,10 +406,9 @@
    -- no matter what the client sent as content-length
    local size = fh:seek("end")
@@ -79,11 +74,9 @@
 +    ngx.log(ngx.ERR, "failed to seek in request body file " .. bodyfile)
 +    return nil, 0, true, nil
 +  end
--
-+
+ 
    local closed = false
-@@ -813,13 +824,11 @@
-     local source, state_id, err = flag.GetFlags(flags)
+@@ -814,11 +825,9 @@
  
      if previous_uri ~= nil and state_id == flag.VERIFY_STATE then
 -      -- HTTP/2 and HTTP/3 requests without Content-Length cause read_body to error.
@@ -99,4 +92,3 @@
 +      if can_read_body() then
          ngx.req.read_body()
          args, err = ngx.req.get_post_args()
-       else
