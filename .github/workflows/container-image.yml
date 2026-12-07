@@ -137,11 +137,17 @@ jobs:
             nginx_package=$(podman run --rm --pull=missing "$nginx_base" sh -ec '
               sed -i "s|http://|https://|g" /etc/apk/repositories
               apk update -q
-              apk search -x nginx
+              apk query --from repositories --match name --fields name,version --format json nginx
+            ' | jq -er '
+              [.[] | select(.name == "nginx") | .version] |
+              if length == 1 then .[0] else error("Expected one Alpine nginx package") end
             ')
-            [[ $nginx_package =~ ^nginx-([0-9]+\.[0-9]+\.[0-9]+)-r[0-9]+$ ]]
+            if [[ ! $nginx_package =~ ^([0-9]+\.[0-9]+\.[0-9]+)-r[0-9]+$ ]]; then
+              printf 'Unexpected Alpine nginx package version %q.\n' "$nginx_package" >&2
+              exit 1
+            fi
             upstream_version=${BASH_REMATCH[1]}
-            args+=(--build-arg "NGINX_PACKAGE=nginx=${nginx_package#nginx-}")
+            args+=(--build-arg "NGINX_PACKAGE=nginx=$nginx_package")
           elif [[ $TARGET == emdash ]]; then
             upstream_version=$(jq -er '.packages["node_modules/emdash"].version' "$context/package-lock.json")
           fi
