@@ -8,8 +8,22 @@ RUN apk add --no-cache make git \
     && wget -qO /tmp/grafana.tgz https://codeload.github.com/grafana/grafana/tar.gz/refs/tags/v13.3.2 \
     && echo 'dd62c63c72fcdf0b334be4dbdc50347559200ad6ca3176e398bf320996d931e3  /tmp/grafana.tgz' | sha256sum -c - \
     && tar -xzf /tmp/grafana.tgz --strip-components=1
-RUN go get github.com/openfga/openfga@v1.23.0 \
-    && make build-go GO_BUILD_TAGS=oss WIRE_TAGS=oss
+# Backport Grafana's logger adapter for the OpenFGA 1.23 interface.
+RUN <<'OPENFGA'
+set -eu
+cat >pkg/services/authz/zanzana/logger/openfga_level.go <<'LOGGER'
+package logger
+
+import "go.uber.org/zap/zapcore"
+
+// Level implements logger.Logger. The wrapped Grafana logger filters messages.
+func (l *ZanzanaLogger) Level() zapcore.Level {
+	return zapcore.InfoLevel
+}
+LOGGER
+go get github.com/openfga/openfga@v1.23.0
+make build-go GO_BUILD_TAGS=oss WIRE_TAGS=oss
+OPENFGA
 
 FROM docker.io/library/alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc AS alpine
 
