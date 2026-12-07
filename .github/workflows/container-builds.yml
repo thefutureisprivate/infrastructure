@@ -223,7 +223,8 @@ jobs:
             fi
           }
 
-          for predicate in https://slsa.dev/provenance/v1 https://spdx.dev/Document; do
+          spdx_version=$(jq -er '.spdxVersion | select(test("^SPDX-[0-9]+\\.[0-9]+$"))' image.spdx.json)
+          for predicate in https://slsa.dev/provenance/v1 "https://spdx.dev/Document/v${spdx_version#SPDX-}"; do
             gh attestation verify "oci://$image@$digest" --bundle-from-oci --repo "$GITHUB_REPOSITORY" \
               --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/container-builds.yml" \
               --source-ref refs/heads/main --source-digest "$GITHUB_SHA" --deny-self-hosted-runners \
