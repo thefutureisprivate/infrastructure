@@ -1,9 +1,31 @@
 ARG ALLOCATOR_IMAGE=localhost/infrastructure-hardened-malloc:build
 FROM ${ALLOCATOR_IMAGE} AS allocator
-FROM ghcr.io/home-assistant/home-assistant:2026.12.0@sha256:c9919da0a62f34530d1c640e15c4ec145e86360e22c30d6c55fb59304824f6b6
+FROM ghcr.io/home-assistant/home-assistant:2026.12.1@sha256:fabc5f84d03dec802ed41cf744f6b66440d5b02a93ab5760d30e6b18d0abd630
 USER 0:0
 COPY common/upgrade-alpine /tmp/upgrade-alpine
 RUN sh /tmp/upgrade-alpine && rm /tmp/upgrade-alpine
+# Build the existing PyAV release against the signed FFmpeg libraries instead
+# of keeping the older private libraries bundled in the upstream wheel.
+RUN <<'PYTHON'
+set -eu
+rm -f /bin/go2rtc /usr/bin/tempio
+apk add --no-cache ffmpeg go2rtc
+test -x /usr/bin/go2rtc
+ln -s /usr/bin/go2rtc /bin/go2rtc
+apk add --no-cache --virtual .pyav-build build-base ffmpeg-dev pkgconf
+cat >/tmp/security-requirements.txt <<'REQUIREMENTS'
+av @ https://files.pythonhosted.org/packages/23/01/76b6bf563fe907597cf58f10d10168e93fe588b6db9f2658db87e87efa7e/av-19.0.2.tar.gz --hash=sha256:bebbc52598886480f4d861c575dc2b020785d6c04e1308680ddcc545e1b94c66
+oauthlib==4.0.1 --hash=sha256:498a298876e996301950a5b053d12c31628bb7b895db03666430c69ce182eb61
+REQUIREMENTS
+python3 -m pip install --no-cache-dir --no-deps --force-reinstall --require-hashes -r /tmp/security-requirements.txt
+python3 -c 'import av; from oauthlib.oauth2 import WebApplicationClient; print(av.library_versions); WebApplicationClient("smoke")'
+rm /tmp/security-requirements.txt
+# Home Assistant installs integration dependencies with uv at runtime.
+python3 -m pip uninstall -y pip
+rm -rf /usr/local/lib/python3.14/ensurepip
+python3 -m uv --version
+apk del .pyav-build
+PYTHON
 ENV HOME=/config PYTHONMALLOC=malloc PYTHONDONTWRITEBYTECODE=1
 ENTRYPOINT ["/usr/local/bin/python3", "-m", "homeassistant"]
 CMD ["--config", "/config"]

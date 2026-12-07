@@ -1,7 +1,36 @@
 ARG ALLOCATOR_IMAGE=localhost/infrastructure-hardened-malloc:build
 FROM ${ALLOCATOR_IMAGE} AS allocator
 FROM docker.io/grafana/grafana:13.3.2@sha256:81556409ba48b2b922e0adb69a2511337d8ba7578f11962eefa6149a2d815101 AS upstream
+FROM docker.io/library/golang:1.27.4-alpine3.24@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS server
+ENV GOTOOLCHAIN=local
+WORKDIR /src/grafana
+RUN apk add --no-cache make git \
+    && wget -qO /tmp/grafana.tgz https://codeload.github.com/grafana/grafana/tar.gz/refs/tags/v13.3.2 \
+    && echo 'dd62c63c72fcdf0b334be4dbdc50347559200ad6ca3176e398bf320996d931e3  /tmp/grafana.tgz' | sha256sum -c - \
+    && tar -xzf /tmp/grafana.tgz --strip-components=1
+RUN go get github.com/openfga/openfga@v1.23.0 \
+    && make build-go GO_BUILD_TAGS=oss WIRE_TAGS=oss
+
 FROM docker.io/library/alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc AS alpine
+
+FROM alpine AS plugins
+RUN apk add --no-cache ca-certificates unzip \
+    && mkdir /output \
+    && while read -r plugin checksum url; do \
+        wget -qO /tmp/plugin.zip "$url" && \
+        echo "$checksum  /tmp/plugin.zip" | sha256sum -c - && \
+        unzip -q /tmp/plugin.zip -d /output && \
+        test -f "/output/$plugin/MANIFEST.txt" || exit 1; \
+    done <<'RELEASES'
+grafana-postgresql-datasource e8f7d65b6ebc9e8214eaa500600dd23edbebfef3230223dca1baf29efc474e40 https://grafana.com/api/plugins/grafana-postgresql-datasource/versions/14.0.0/download
+grafana-pyroscope-datasource 58a3a574ce405f53223f531046519bab1a9cf2103b537eb22ec2680631d7d9bc https://github.com/grafana/grafana-pyroscope-datasource/releases/download/v13.0.11/grafana-pyroscope-datasource-13.0.11.linux_amd64.zip
+jaeger 9911483a7bf2dc9dd0019d8ca87d1101e3ee2c24ae95e221f8bdbf827b7151e8 https://github.com/grafana/grafana-jaeger-datasource/releases/download/v13.0.9/jaeger-13.0.9.linux_amd64.zip
+loki 16d89034f3635b971ededb78c25e3eeefceccd8421353883dad122e4444f852b https://github.com/grafana/grafana-loki-datasource/releases/download/v13.2.6/loki-13.2.6.linux_amd64.zip
+mssql 4101c8d4d1ed50f406bb2ae1fbe00e3751298647cefa7c2a70342fa8b331b656 https://github.com/grafana/grafana-mssql-datasource/releases/download/v13.1.0/mssql-13.1.0.linux_amd64.zip
+mysql 747a575d6dbeb576c23a0dfe866ec97c55c4c60fdea32ba9c3aedff471bb7c58 https://github.com/grafana/grafana-mysql-datasource/releases/download/v13.1.8/mysql-13.1.8.linux_amd64.zip
+opentsdb cd4b7a1c568baaca5a17139773b56cee7d80a5680a464d389f274903f27f5425 https://github.com/grafana/grafana-opentsdb-datasource/releases/download/v13.0.9/opentsdb-13.0.9.linux_amd64.zip
+tempo ff756a9be1371f1afae5d19b788a96cb7284685677c549f2db4c277995178759 https://github.com/grafana/grafana-tempo-datasource/releases/download/v13.5.1/tempo-13.5.1.linux_amd64.zip
+RELEASES
 
 FROM alpine
 RUN apk add --no-cache bubblewrap ca-certificates curl tzdata \
@@ -10,6 +39,10 @@ RUN apk add --no-cache bubblewrap ca-certificates curl tzdata \
     && adduser -S -D -H -u 472 -G grafana grafana \
     && install -d -o 472 -g 472 /var/lib/grafana/plugins /var/log/grafana
 COPY --from=upstream --chown=0:0 /usr/share/grafana/ /usr/share/grafana/
+COPY --from=server --chown=0:0 /src/grafana/bin/grafana /usr/share/grafana/bin/grafana
+RUN cd /usr/share/grafana/data/plugins-bundled \
+    && rm -rf grafana-postgresql-datasource grafana-pyroscope-datasource jaeger loki mssql mysql opentsdb tempo
+COPY --from=plugins --chown=0:0 /output/ /usr/share/grafana/data/plugins-bundled/
 COPY --from=upstream --chown=0:0 /etc/grafana/ /etc/grafana/
 COPY --from=upstream --chown=0:0 /run.sh /run.sh
 COPY --from=allocator /output/libhardened_malloc.so /usr/local/lib/

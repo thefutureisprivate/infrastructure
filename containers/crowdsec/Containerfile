@@ -1,8 +1,31 @@
 ARG ALLOCATOR_IMAGE=localhost/infrastructure-hardened-malloc:build
 FROM ${ALLOCATOR_IMAGE} AS allocator
+FROM docker.io/library/golang:1.27.4-alpine3.24@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS build
+ENV GOTOOLCHAIN=local CGO_ENABLED=1
+WORKDIR /src/crowdsec
+RUN apk add --no-cache git g++ gcc libc-dev make bash gettext binutils-gold coreutils pkgconf \
+    && wget -qO /tmp/re2.tgz https://codeload.github.com/google/re2/tar.gz/refs/tags/2023-03-01 \
+    && echo '7a9a4824958586980926a300b4717202485c4b4115ac031822e29aa4ef207e48  /tmp/re2.tgz' | sha256sum -c - \
+    && mkdir /tmp/re2 \
+    && tar -xzf /tmp/re2.tgz --strip-components=1 -C /tmp/re2 \
+    && make -C /tmp/re2 -j2 install
+ARG APP_VERSION=1.8.3
+RUN wget -qO /tmp/crowdsec.tgz "https://codeload.github.com/crowdsecurity/crowdsec/tar.gz/refs/tags/v$APP_VERSION" \
+    && echo '170f2d3e126c17a1eb357bd72443d8d8dd1f1969d0aabbf791b0f92b3d932187  /tmp/crowdsec.tgz' | sha256sum -c - \
+    && tar -xzf /tmp/crowdsec.tgz --strip-components=1 \
+    && go get github.com/klauspost/compress@v1.20.2 \
+    && make -j2 build DOCKER_BUILD=1 BUILD_STATIC=1 BUILD_VERSION="v$APP_VERSION" CGO_CFLAGS="-D_LARGEFILE64_SOURCE" \
+    && install -d /output/bin /output/plugins \
+    && install -m 0755 cmd/crowdsec/crowdsec cmd/crowdsec-cli/cscli /output/bin/ \
+    && for plugin in cmd/notification-*; do install -m 0755 "$plugin/${plugin##*/}" /output/plugins/ || exit; done
+RUN CGO_ENABLED=0 GOBIN=/output/bin go install github.com/mikefarah/yq/v4@v4.54.3
+
 FROM docker.io/crowdsecurity/crowdsec:v1.8.2@sha256:65b74942f7e7ed5c60fde4ac15fc4ba715904c398c8b16dd451f4907d90347d4
 USER 0:0
 RUN apk upgrade --no-cache
+COPY --from=build /output/bin/ /usr/local/bin/
+COPY --from=build /output/plugins/ /usr/local/lib/crowdsec/plugins/
+COPY --from=build /src/crowdsec/build/docker/docker_start.sh /
 COPY --from=allocator /output/libhardened_malloc.so /usr/local/lib/
 ENV LD_PRELOAD=/usr/local/lib/libhardened_malloc.so
 USER 65532:65532
