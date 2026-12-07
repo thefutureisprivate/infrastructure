@@ -3,6 +3,8 @@ COPY requirements.txt /tmp/nginx-certbot-requirements.txt
 RUN apk upgrade --no-cache \
     && python -m pip install --no-cache-dir --require-hashes --no-deps -r /tmp/nginx-certbot-requirements.txt \
     && rm /tmp/nginx-certbot-requirements.txt \
+    && python -m pip uninstall -y pip \
+    && rm -rf /usr/local/lib/python3.14/ensurepip \
     && certbot plugins | grep -q dns-desec
 ARG CERTBOT_RUNTIME_USER=0:0
 USER ${CERTBOT_RUNTIME_USER}
