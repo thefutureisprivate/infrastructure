@@ -1,32 +1,6 @@
-FROM docker.io/grafana/alloy:v1.22.0@sha256:9acc2529bc1edb7f5b2bd801dd8334ebc80c158e3a9e5526ecd7c9a273d43189 AS upstream
-FROM docker.io/library/node:24.23.0-bookworm-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f AS node
-FROM docker.io/library/golang:1.27.4-alpine3.24@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS go
-FROM upstream AS build
-USER 0:0
-ENV GOTOOLCHAIN=local PATH=/usr/local/go/bin:$PATH
-COPY --from=go /usr/local/go/ /usr/local/go/
-COPY --from=node /usr/local/bin/node /usr/local/bin/node
-COPY --from=node /usr/local/lib/node_modules/npm/ /usr/local/lib/node_modules/npm/
-RUN ln -s /usr/local/lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
-    && apt-get update \
-    && apt-get install -y --no-install-recommends build-essential curl git libsystemd-dev pkg-config unzip \
-    && rm -rf /var/lib/apt/lists/*
-WORKDIR /src/alloy
-RUN curl --fail --silent --show-error --location \
-        https://codeload.github.com/grafana/alloy/tar.gz/refs/tags/v1.22.0 -o /tmp/alloy.tgz \
-    && echo '26c103c3ab10ee3b67d3e9a6245b1bed29f48bc846eb6a1e7ccda393e4568fdd  /tmp/alloy.tgz' | sha256sum -c - \
-    && tar -xzf /tmp/alloy.tgz --strip-components=1
-RUN set -eu; \
-    set -- go.opentelemetry.io/collector/config/configgrpc@v1.71.0 \
-        go.opentelemetry.io/collector/config/confighttp@v1.71.0; \
-    go get "$@" && go -C collector get "$@" \
-    && GOFLAGS=-mod=mod make alloy SKIP_CODE_GENERATION=1 RELEASE_BUILD=1 VERSION=v1.22.0 \
-        GO_TAGS="netgo embedalloyui promtail_journal_enabled"
-
-FROM upstream
+FROM docker.io/grafana/alloy:v1.22.0@sha256:9acc2529bc1edb7f5b2bd801dd8334ebc80c158e3a9e5526ecd7c9a273d43189
 USER 0:0
 RUN apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
-COPY --from=build /src/alloy/build/alloy /usr/bin/alloy
 USER 10002:10002
