@@ -1,0 +1,14 @@
+ARG ALLOCATOR_IMAGE=localhost/infrastructure-hardened-malloc:build
+FROM ${ALLOCATOR_IMAGE} AS allocator
+FROM docker.io/swetrix/swetrix-fe:v5.5.4@sha256:29edb8211782bf6a4487d09b460861fbf740d12520920b2e608b7d990e2eb4ed AS upstream
+FROM docker.io/library/node:24-alpine3.25@sha256:c20202e30389495313c0525dea9595a486ff2b09dda6bdf40bf95706e2498a54
+RUN apk upgrade --no-cache
+WORKDIR /app
+COPY --from=upstream /app/ /app/
+COPY swetrix-frontend/fix-oidc-popup.cjs /tmp/fix-oidc-popup.cjs
+RUN node /tmp/fix-oidc-popup.cjs && rm /tmp/fix-oidc-popup.cjs
+COPY --from=allocator /output/libhardened_malloc.so /usr/local/lib/
+ENV LD_PRELOAD=/usr/local/lib/libhardened_malloc.so \
+    NODE_ENV=production __SELFHOSTED=true API_ORIGIN=http://swetrix-api:5005
+USER 1000:1000
+CMD ["npm", "run", "start"]

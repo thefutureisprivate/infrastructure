@@ -1,0 +1,8 @@
+FROM docker.io/certbot/certbot:v5.10.0@sha256:c5698da859429ccee0fcc299a8000368198222d1f9e789ab6e388b491e8ce06d
+COPY requirements.txt /tmp/nginx-certbot-requirements.txt
+RUN apk upgrade --no-cache \
+    && python -m pip install --no-cache-dir --require-hashes --no-deps -r /tmp/nginx-certbot-requirements.txt \
+    && rm /tmp/nginx-certbot-requirements.txt \
+    && certbot plugins | grep -q dns-desec
+ARG CERTBOT_RUNTIME_USER=0:0
+USER ${CERTBOT_RUNTIME_USER}

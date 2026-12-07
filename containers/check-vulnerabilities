@@ -1,0 +1,23 @@
+#!/bin/bash
+set -euo pipefail
+trivy=$1
+grype=$2
+
+# Reject missing reports and require Trivy to identify a scan target.
+jq -e '.SchemaVersion == 2 and .ArtifactType == "container_image"
+       and (.Results | type == "array" and length > 0)' "$trivy" >/dev/null
+jq -e '.descriptor.name == "grype" and (.matches | type == "array")' "$grype" >/dev/null
+
+trivy_blocking=$(jq -r '
+    .Results[] | .Vulnerabilities[]? |
+    select((.Severity == "HIGH" or .Severity == "CRITICAL") and ((.FixedVersion // "") != "")) |
+    [.VulnerabilityID, .PkgName, .FixedVersion] | @tsv' "$trivy")
+grype_blocking=$(jq -r '
+    .matches[] | select(
+        (.vulnerability.severity | test("^(High|Critical)$"; "i")) and
+        (.vulnerability.fix.state == "fixed")) |
+    [.vulnerability.id, .artifact.name, (.vulnerability.fix.versions | join(","))] | @tsv' "$grype")
+if [[ -n $trivy_blocking || -n $grype_blocking ]]; then
+    printf 'Fixable high or critical vulnerabilities\nTrivy\n%s\nGrype\n%s\n' "$trivy_blocking" "$grype_blocking" >&2
+    exit 1
+fi

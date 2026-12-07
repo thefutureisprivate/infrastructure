@@ -1,0 +1,202 @@
+---
+name: "Hardened container builds"
+
+"on":
+  pull_request:
+    paths:
+      - "containers/**"
+      - ".github/actions/scan-image/**"
+      - ".github/workflows/containers.yml"
+      - ".github/workflows/container-builds.yml"
+      - ".github/workflows/container-image.yml"
+  push:
+    branches: ["main"]
+    paths:
+      - "containers/**"
+      - ".github/actions/scan-image/**"
+      - ".github/workflows/containers.yml"
+      - ".github/workflows/container-builds.yml"
+      - ".github/workflows/container-image.yml"
+  schedule:
+    - cron: "23 4 * * *"
+  workflow_dispatch: {}
+
+permissions:
+  contents: "read"
+
+env:
+  ALLOCATOR_IMAGE: "localhost/infrastructure-hardened-malloc:build"
+
+concurrency:
+  group: "container-builds-${{ github.ref }}"
+  cancel-in-progress: false
+
+jobs:
+  allocator:
+    runs-on: "ubuntu-26.04"
+    timeout-minutes: 20
+    outputs:
+      artifact-id: "${{ steps.upload.outputs.artifact-id }}"
+      archive-sha256: "${{ steps.build.outputs.sha256 }}"
+    steps:
+      - name: "Check out the repository"
+        uses: "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1" # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: "Install Podman"
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends podman uidmap slirp4netns
+
+      - name: "Build the shared hardened_malloc image"
+        id: "build"
+        run: |
+          set -euo pipefail
+          [[ $(podman info --format '{{.Host.Security.Rootless}}') == true ]]
+          podman build --pull=always --no-cache --file containers/hardened-malloc/Containerfile \
+            --tag "$ALLOCATOR_IMAGE" containers
+          podman save --format oci-archive --output allocator.tar "$ALLOCATOR_IMAGE"
+          read -r sha256 _ < <(sha256sum allocator.tar)
+          printf 'sha256=%s\n' "$sha256" >>"$GITHUB_OUTPUT"
+
+      - name: "Share the allocator OCI archive with the workload builds"
+        id: "upload"
+        uses: "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9" # v7.0.2
+        with:
+          name: "hardened-malloc-oci-${{ github.run_attempt }}"
+          path: "allocator.tar"
+          retention-days: 7
+          if-no-files-found: "error"
+
+  candidates:
+    name: "Candidate / ${{ matrix.image }}"
+    strategy:
+      fail-fast: false
+      max-parallel: 8
+      matrix:
+        include:
+          - {image: "alloy"}
+          - {image: "certbot", context: "containers/certbot"}
+          - {image: "clickhouse"}
+          - {image: "invoice-ninja"}
+          - {image: "jellyfin"}
+          - {image: "kanidm"}
+          - {image: "kanidm-radius"}
+          - {image: "kanidm-tools"}
+          - {image: "mariadb"}
+          - {image: "matter"}
+          - {image: "paperless"}
+          - {image: "swetrix-api"}
+    uses: "./.github/workflows/container-image.yml"
+    with:
+      target: "${{ matrix.image }}"
+      context: "${{ matrix.context || 'containers' }}"
+
+  allocator_candidates:
+    name: "Allocator candidate / ${{ matrix.image }}"
+    needs: "allocator"
+    strategy:
+      fail-fast: false
+      max-parallel: 8
+      matrix:
+        include:
+          - {image: "crowdsec"}
+          - {image: "home-assistant", experimental-smoke: true}
+          - {image: "swetrix-frontend", experimental-smoke: true}
+    uses: "./.github/workflows/container-image.yml"
+    with:
+      target: "${{ matrix.image }}"
+      allocator: true
+      allocator-artifact-id: "${{ needs.allocator.outputs.artifact-id }}"
+      allocator-sha256: "${{ needs.allocator.outputs.archive-sha256 }}"
+      experimental-smoke: "${{ matrix.experimental-smoke == true }}"
+
+  release:
+    name: "Release / ${{ matrix.image }}"
+    if: >-
+      ${{ github.event_name != 'pull_request' && github.repository == 'thefutureisprivate/infrastructure'
+      && github.ref == 'refs/heads/main' }}
+    permissions:
+      contents: "read"
+      attestations: "write"
+      packages: "write"
+      id-token: "write"
+    strategy:
+      fail-fast: false
+      max-parallel: 8
+      matrix: &release_matrix
+        include:
+          - {image: "emdash", context: "containers/emdash", series: "1"}
+          - {image: "nginx", series: "1"}
+    uses: "./.github/workflows/container-builds.yml"
+    with:
+      target: "${{ matrix.image }}"
+      context: "${{ matrix.context || 'containers' }}"
+      series: "${{ matrix.series }}"
+
+  allocator_release:
+    name: "Allocator release / ${{ matrix.image }}"
+    needs: "allocator"
+    if: >-
+      ${{ github.event_name != 'pull_request' && github.repository == 'thefutureisprivate/infrastructure'
+      && github.ref == 'refs/heads/main' }}
+    permissions:
+      contents: "read"
+      attestations: "write"
+      packages: "write"
+      id-token: "write"
+    strategy:
+      fail-fast: false
+      max-parallel: 8
+      matrix: &allocator_release_matrix
+        include:
+          - {image: "grafana", series: "13", version-image: "docker.io/grafana/grafana"}
+          - {image: "loki", series: "3", version-image: "docker.io/grafana/loki"}
+          - {image: "mosquitto", series: "2"}
+          - {image: "stalwart", series: "1", version-image: "docker.io/stalwartlabs/stalwart"}
+          - {image: "step-ca", series: "0.30", version-image: "docker.io/smallstep/step-ca"}
+          - {image: "temurin", series: "25", version-image: "docker.io/library/eclipse-temurin"}
+          - {image: "valkey", series: "9"}
+    uses: "./.github/workflows/container-builds.yml"
+    with:
+      target: "${{ matrix.image }}"
+      allocator: true
+      allocator-artifact-id: "${{ needs.allocator.outputs.artifact-id }}"
+      allocator-sha256: "${{ needs.allocator.outputs.archive-sha256 }}"
+      series: "${{ matrix.series }}"
+      version-image: "${{ matrix.version-image || '' }}"
+
+  release_checks:
+    name: "Release checks / ${{ matrix.image }}"
+    if: >-
+      ${{ github.event_name == 'pull_request' || github.repository != 'thefutureisprivate/infrastructure'
+      || github.ref != 'refs/heads/main' }}
+    strategy:
+      fail-fast: false
+      max-parallel: 8
+      matrix: *release_matrix
+    uses: "./.github/workflows/container-image.yml"
+    with:
+      target: "${{ matrix.image }}"
+      context: "${{ matrix.context || 'containers' }}"
+      series: "${{ matrix.series }}"
+
+  allocator_release_checks:
+    name: "Allocator release checks / ${{ matrix.image }}"
+    needs: "allocator"
+    if: >-
+      ${{ github.event_name == 'pull_request' || github.repository != 'thefutureisprivate/infrastructure'
+      || github.ref != 'refs/heads/main' }}
+    strategy:
+      fail-fast: false
+      max-parallel: 8
+      matrix: *allocator_release_matrix
+    uses: "./.github/workflows/container-image.yml"
+    with:
+      target: "${{ matrix.image }}"
+      allocator: true
+      allocator-artifact-id: "${{ needs.allocator.outputs.artifact-id }}"
+      allocator-sha256: "${{ needs.allocator.outputs.archive-sha256 }}"
+      series: "${{ matrix.series }}"
+      version-image: "${{ matrix.version-image || '' }}"

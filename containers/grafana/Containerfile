@@ -1,0 +1,27 @@
+ARG ALLOCATOR_IMAGE=localhost/infrastructure-hardened-malloc:build
+FROM ${ALLOCATOR_IMAGE} AS allocator
+FROM docker.io/grafana/grafana:13.3.2@sha256:81556409ba48b2b922e0adb69a2511337d8ba7578f11962eefa6149a2d815101 AS upstream
+FROM docker.io/library/alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc AS alpine
+
+FROM alpine
+RUN apk add --no-cache bubblewrap ca-certificates curl tzdata \
+    && apk upgrade --no-cache \
+    && addgroup -S -g 472 grafana \
+    && adduser -S -D -H -u 472 -G grafana grafana \
+    && install -d -o 472 -g 472 /var/lib/grafana/plugins /var/log/grafana
+COPY --from=upstream --chown=0:0 /usr/share/grafana/ /usr/share/grafana/
+COPY --from=upstream --chown=0:0 /etc/grafana/ /etc/grafana/
+COPY --from=upstream --chown=0:0 /run.sh /run.sh
+COPY --from=allocator /output/libhardened_malloc.so /usr/local/lib/
+ENV LD_PRELOAD=/usr/local/lib/libhardened_malloc.so \
+    PATH=/usr/share/grafana/bin:$PATH \
+    GF_PATHS_CONFIG=/etc/grafana/grafana.ini \
+    GF_PATHS_DATA=/var/lib/grafana \
+    GF_PATHS_HOME=/usr/share/grafana \
+    GF_PATHS_LOGS=/var/log/grafana \
+    GF_PATHS_PLUGINS=/var/lib/grafana/plugins \
+    GF_PATHS_PROVISIONING=/etc/grafana/provisioning
+WORKDIR /usr/share/grafana
+USER 472:472
+EXPOSE 3000
+ENTRYPOINT ["/run.sh"]

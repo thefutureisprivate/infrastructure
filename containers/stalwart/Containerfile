@@ -1,0 +1,26 @@
+ARG ALLOCATOR_IMAGE=localhost/infrastructure-hardened-malloc:build
+FROM ${ALLOCATOR_IMAGE} AS allocator
+FROM docker.io/stalwartlabs/stalwart:v1.2.4-alpine@sha256:6f321a2b1f34e061f000c13e4da5692178d705d8c7871e4abceff0f939d76237 AS upstream
+USER root
+# The Quadlet grants the bind capability explicitly when running production listeners.
+RUN install -d /output \
+    && install -m 0755 /usr/local/bin/* /output/
+
+FROM docker.io/library/alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc AS alpine
+
+FROM alpine
+RUN apk add --no-cache ca-certificates curl tzdata \
+    && apk upgrade --no-cache \
+    && addgroup -S -g 2000 stalwart \
+    && adduser -S -D -H -u 2000 -G stalwart stalwart \
+    && install -d -o 2000 -g 2000 -m 0700 /var/lib/stalwart
+COPY --from=upstream --chown=0:0 /output/ /usr/local/bin/
+COPY --from=upstream --chown=0:2000 /etc/stalwart/ /etc/stalwart/
+ADD --chmod=0644 --checksum=sha256:444ca1edf67ac984ac207d52457bcb84c7f1746e9871058e1a71771aa01ce010 \
+    https://github.com/stalwartlabs/webui/releases/download/v2.2.0/webui.zip /opt/stalwart-webui/webui.zip
+COPY --from=allocator /output/libhardened_malloc.so /usr/local/lib/
+ENV LD_PRELOAD=/usr/local/lib/libhardened_malloc.so
+WORKDIR /var/lib/stalwart
+USER 2000:2000
+ENTRYPOINT ["/usr/local/bin/stalwart"]
+CMD ["--config", "/etc/stalwart/config.json"]

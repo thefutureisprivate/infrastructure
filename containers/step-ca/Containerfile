@@ -1,0 +1,23 @@
+ARG ALLOCATOR_IMAGE=localhost/infrastructure-hardened-malloc:build
+FROM ${ALLOCATOR_IMAGE} AS allocator
+FROM docker.io/smallstep/step-ca:0.30.2@sha256:a2b17872915c193259b75a5474c398326f41bd199f0842093e52cf4182bc8270 AS upstream
+USER 0:0
+RUN --network=none install -d /output \
+    && install -m 0755 /usr/local/bin/step /usr/local/bin/step-ca /usr/local/bin/step-kms-plugin /output/
+
+FROM docker.io/library/alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
+RUN apk add --no-cache bash curl jq tzdata \
+    && apk upgrade --no-cache \
+    && addgroup -S -g 1000 step \
+    && adduser -S -D -H -u 1000 -G step -h /home/step step \
+    && install -d -m 2755 -o 1000 -g 1000 /home/step
+COPY --from=upstream /output/ /usr/local/bin/
+COPY --from=upstream /entrypoint.sh /entrypoint.sh
+COPY --from=allocator /output/libhardened_malloc.so /usr/local/lib/
+ENV LD_PRELOAD=/usr/local/lib/libhardened_malloc.so \
+    STEP=/home/step STEPPATH=/home/step CONFIGPATH=/home/step/config/ca.json PWDPATH=/home/step/secrets/password
+WORKDIR /home/step
+USER 1000:1000
+VOLUME ["/home/step"]
+ENTRYPOINT ["/bin/bash", "/entrypoint.sh"]
+CMD ["/usr/local/bin/step-ca", "--password-file", "/home/step/secrets/password", "/home/step/config/ca.json"]

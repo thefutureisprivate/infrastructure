@@ -1,0 +1,42 @@
+ARG ALLOCATOR_IMAGE=localhost/infrastructure-hardened-malloc:build
+FROM ${ALLOCATOR_IMAGE} AS allocator
+FROM docker.io/library/alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc AS alpine
+
+FROM alpine AS build
+RUN apk add --no-cache build-base clang compiler-rt curl linux-headers lld llvm openssl-dev \
+        cjson-dev cjson-static cmake samurai \
+    && apk upgrade --no-cache
+ENV CC=clang CXX=clang++ AR=llvm-ar RANLIB=llvm-ranlib
+ARG APP_VERSION=2.1.4
+COPY common/check-elf /usr/local/bin/
+
+RUN curl --fail --silent --show-error --location \
+        "https://mosquitto.org/files/source/mosquitto-${APP_VERSION}.tar.gz" -o /tmp/source.tar.gz \
+    && echo '310a8b7a69a8bd2fee1ff4d58302203b3b5765cc1aa1948dd423cb367ee66314ab683b92cfde67454bc66fd193ba2bc8875136218f63b130ecf6790f4f20bed3  /tmp/source.tar.gz' | sha512sum -c - \
+    && mkdir /src \
+    && tar -xzf /tmp/source.tar.gz --strip-components=1 -C /src \
+    && cmake -S /src -B /build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr \
+        -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DWITH_DOCS=OFF -DWITH_TESTS=OFF -DWITH_APPS=ON \
+        -DWITH_PLUGINS=OFF -DWITH_CTRL_SHELL=OFF -DWITH_LIB_CPP=OFF -DWITH_JEMALLOC=OFF -DINC_MEMTRACK=OFF \
+        -DCMAKE_C_FLAGS='-fstack-protector-strong -fstack-clash-protection -fcf-protection=full' \
+        -DCMAKE_EXE_LINKER_FLAGS='-fuse-ld=lld -pie -Wl,-z,relro,-z,now,-z,noexecstack' \
+        -DCMAKE_SHARED_LINKER_FLAGS='-fuse-ld=lld -Wl,-z,relro,-z,now,-z,noexecstack' \
+    && cmake --build /build --parallel 4 \
+    && DESTDIR=/output cmake --install /build \
+    && check-elf executable /output/usr/sbin/mosquitto /output/usr/bin/mosquitto_pub \
+        /output/usr/bin/mosquitto_sub /output/usr/bin/mosquitto_passwd \
+    && check-elf library /output/usr/lib/libmosquitto.so
+
+FROM alpine
+RUN apk add --no-cache ca-certificates libssl3 libcrypto3 cjson \
+    && apk upgrade --no-cache
+COPY --from=allocator /output/libhardened_malloc.so /usr/local/lib/
+ENV LD_PRELOAD=/usr/local/lib/libhardened_malloc.so
+COPY --from=build /output/usr/sbin/mosquitto /usr/sbin/
+COPY --from=build /output/usr/bin/mosquitto_pub /output/usr/bin/mosquitto_sub /output/usr/bin/mosquitto_passwd /usr/bin/
+COPY --from=build /output/usr/lib/libmosquitto*.so* /usr/lib/
+RUN mkdir -p /mosquitto/data && chown 1883:1883 /mosquitto/data
+WORKDIR /mosquitto/data
+USER 1883:1883
+EXPOSE 1883
+ENTRYPOINT ["/usr/sbin/mosquitto"]

@@ -1,0 +1,14 @@
+**
+!common/
+!common/check-elf
+!common/grapheneos-allowed-signers
+!common/upgrade-alpine
+!nginx/
+!nginx/config
+!nginx/ngx_http_request_deadline_module.c
+!nginx/crowdsec-body.patch
+!nginx/crowdsec-observability.patch
+!nginx/crowdsec-worker-timers.patch
+!nginx/nginx.conf
+!swetrix-frontend/
+!swetrix-frontend/fix-oidc-popup.cjs

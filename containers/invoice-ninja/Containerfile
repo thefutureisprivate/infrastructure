@@ -1,0 +1,8 @@
+FROM docker.io/invoiceninja/invoiceninja-octane:5.14.1@sha256:349ecf508c6a292eb81a72dd8c720330592dd4bd35be6682b1b72f6cc9f31a69
+USER 0:0
+# Invoice Ninja uses the bundled SaxonC extension to validate electronic invoices.
+RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --no-install-recommends \
+    && rm -rf /var/lib/apt/lists/* \
+    && setcap -r /usr/local/bin/frankenphp
+USER 999:999

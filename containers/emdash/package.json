@@ -1,0 +1,17 @@
+{
+  "name": "emdash-container",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "astro build"
+  },
+  "dependencies": {
+    "@astrojs/node": "11.1.15",
+    "@astrojs/react": "7.1.9",
+    "astro": "7.4.14",
+    "emdash": "1.7.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  }
+}

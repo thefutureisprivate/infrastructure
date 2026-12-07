@@ -1,0 +1,45 @@
+---
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "cron"
+      cronjob: "30 6 * * *"
+    cooldown:
+      default-days: 7
+    groups:
+      github-actions:
+        patterns: ["*"]
+  - package-ecosystem: "pip"
+    directory: "/containers/certbot"
+    schedule:
+      interval: "cron"
+      cronjob: "30 6 * * *"
+    cooldown:
+      default-days: 7
+    groups:
+      pip:
+        patterns: ["*"]
+  - package-ecosystem: "npm"
+    directory: "/containers/emdash"
+    schedule:
+      interval: "daily"
+    groups:
+      emdash:
+        patterns: ["*"]
+  - package-ecosystem: "docker"
+    directories:
+      - "/containers/*"
+      - "/.github/workflows"
+    schedule:
+      interval: "cron"
+      cronjob: "17 * * * *"
+    cooldown:
+      default-days: 0 # Override Dependabot's built-in three-day cooldown.
+    open-pull-requests-limit: 10
+    groups:
+      alpine:
+        patterns: ["alpine", "library/alpine", "docker.io/library/alpine"]
+      kanidm:
+        patterns: ["kanidm/*", "docker.io/kanidm/*"]

@@ -1,0 +1,52 @@
+---
+name: "Scan an OCI image archive"
+description: "Scan image.tar independently with Trivy and Grype and retain both reports"
+inputs:
+  report-name:
+    description: "Name for the uploaded vulnerability reports"
+    required: true
+  trivy-cache:
+    description: "Reuse Trivy's cached database"
+    default: "true"
+runs:
+  using: "composite"
+  steps:
+    - name: "Extract the OCI layout for Trivy"
+      shell: "bash"
+      run: |
+        mkdir image-oci
+        tar -xf image.tar -C image-oci
+
+    - name: "Scan the OCI layout with Trivy"
+      uses: "aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25" # v0.36.0
+      with:
+        scan-type: "image"
+        input: "image-oci"
+        version: "v0.77.0"
+        cache: "${{ inputs.trivy-cache }}"
+        scanners: "vuln"
+        format: "json"
+        output: "trivy.json"
+        exit-code: "0"
+
+    - name: "Scan the OCI archive with Grype"
+      if: "${{ !cancelled() }}"
+      uses: "anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6" # v7.4.3
+      with:
+        image: "oci-archive:image.tar"
+        grype-version: "v0.122.1"
+        output-format: "json"
+        output-file: "grype.json"
+        fail-build: false
+        cache-db: false
+
+    - name: "Retain vulnerability reports"
+      if: "${{ !cancelled() }}"
+      uses: "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9" # v7.0.2
+      with:
+        name: "${{ inputs.report-name }}"
+        path: |
+          trivy.json
+          grype.json
+        retention-days: "30"
+        if-no-files-found: "error"

@@ -1,0 +1,421 @@
+#!/bin/bash
+set -euo pipefail
+cd -- "$(dirname -- "$0")/.."
+
+target=$1
+image=$2
+runtime=${RUNSC:-/usr/bin/runsc}
+work=$(mktemp -d)
+container=
+attempts=25
+cleanup() {
+    local status=0
+    if [[ -n $container ]]; then
+        timeout --kill-after=5s 15s podman rm --force --time 3 "$container" >/dev/null || status=$?
+    fi
+    rm -rf -- "$work"
+    return "$status"
+}
+trap cleanup EXIT
+
+[[ $(podman info --format '{{.Host.Security.Rootless}}') == true ]]
+user=$(podman image inspect --format '{{.Config.User}}' "$image")
+if [[ ! $user =~ ^[1-9][0-9]*:[1-9][0-9]*$ ]]; then
+    printf 'Expected a non-root image UID and GID, found %q\n' "$user" >&2
+    exit 1
+fi
+# The disposable sandbox uses no host cgroup delegation.
+sandbox=(podman --runtime "$runtime" --runtime-flag=ignore-cgroups
+         --runtime-flag=in-sandbox-cgroup=v2 --runtime-flag=network=none)
+policy=(--pull=never --network none --read-only --image-volume=ignore --no-healthcheck --cap-drop=ALL
+        --security-opt=no-new-privileges --security-opt=label=disable)
+case "$target" in
+    valkey|mosquitto|grafana|stalwart) attempts=20 ;;
+    *) policy+=(--tmpfs '/tmp:rw,nosuid,nodev,mode=1777') ;;
+esac
+
+probe() {
+    local entrypoint=$1
+    shift
+    "${sandbox[@]}" run --rm "${policy[@]}" --entrypoint "$entrypoint" "$image" "$@"
+}
+
+wait_for_check() {
+    local attempt
+    for ((attempt=1; attempt<=attempts; attempt++)); do
+        if timeout 8s podman exec "$container" "$@"; then return; fi
+        if (( attempt == attempts )) || [[ $(podman inspect --format '{{.State.Running}}' "$container") != true ]]; then
+            podman logs --tail 50 "$container"
+            return 1
+        fi
+        sleep 1
+    done
+}
+
+case "$target" in
+    home-assistant|loki|step-ca|swetrix-frontend|temurin)
+        # The sandbox expands these values inside its own namespace.
+        # shellcheck disable=SC2016
+        probe /bin/sh -ec '
+            test "$(id -u)" -ne 0
+            case "$(cat /etc/alpine-release)" in 3.25.*) ;; *) exit 1 ;; esac
+            grep -Eq "^CapEff:[[:space:]]+0+$" /proc/self/status
+            grep -Eq "^NoNewPrivs:[[:space:]]+1$" /proc/self/status
+            grep -Fq /usr/local/lib/libhardened_malloc.so /proc/$$/maps
+            if touch /etc/container-probe 2>/dev/null; then exit 1; fi'
+        ;;
+esac
+
+case "$target" in
+    alloy) probe /bin/alloy --version ;;
+    certbot)
+        probe /bin/sh -ec '
+            certbot --config-dir /tmp/config --work-dir /tmp/work --logs-dir /tmp/logs plugins | grep -q dns-desec' ;;
+    clickhouse)
+        probe /usr/bin/clickhouse local --path /tmp/clickhouse --query 'SELECT 42' | grep -Fx 42 ;;
+    crowdsec) probe /usr/local/bin/crowdsec -version ;;
+    emdash)
+        container=$("${sandbox[@]}" run --detach "${policy[@]}" --tmpfs /app/data:rw,mode=1777 \
+            --env EMDASH_SITE_URL=http://127.0.0.1:4321 "$image")
+        check=(node -e '
+            fetch("http://127.0.0.1:4321/_emdash/admin", {signal: AbortSignal.timeout(3000)})
+                .then(async r => { if (!r.ok || !(await r.text()).includes("EmDash")) process.exitCode = 1; })
+                .catch(() => { process.exitCode = 1; })')
+        ;;
+    home-assistant)
+        container=$("${sandbox[@]}" run --detach "${policy[@]}" --tmpfs /config:rw,mode=1777 \
+            --entrypoint /bin/sh "$image" -ec '
+                printf "http:\napi:\n" > /config/configuration.yaml
+                exec /usr/local/bin/python3 -m homeassistant --config /config --skip-pip')
+        check=(python3 -c 'from http.client import HTTPConnection; c=HTTPConnection("127.0.0.1",8123,timeout=4); c.request("GET","/api/"); assert c.getresponse().status==401')
+        ;;
+    invoice-ninja) probe /bin/sh -ec 'php --version && frankenphp version' ;;
+    jellyfin)
+        probe /bin/sh -ec '
+            cd /usr/lib/jellyfin-ffmpeg
+            ./ffmpeg -hide_banner -loglevel error -f lavfi -i testsrc2=size=128x72:rate=15 \
+                -t 1 -c:v libx264 /tmp/clip.mp4
+            ./ffprobe -v error -select_streams v:0 -show_entries stream=codec_name \
+                -of default=nw=1:nk=1 /tmp/clip.mp4 | grep -Fx h264'
+        container=$("${sandbox[@]}" run --detach "${policy[@]}" \
+            --tmpfs /config:rw,mode=1777 --tmpfs /cache:rw,mode=1777 "$image")
+        check=(curl --fail --silent --show-error --noproxy '*' http://127.0.0.1:8096/System/Info/Public)
+        ;;
+    kanidm) probe /sbin/kanidmd --help ;;
+    kanidm-radius)
+        probe /bin/sh -ec '
+            /usr/local/bin/kanidm_radiusd --help && radiusd -v
+            ldd /usr/lib64/freeradius/rlm_kanidm.so > /tmp/linked
+            ! grep -F "not found" /tmp/linked' ;;
+    kanidm-tools)
+        probe /bin/sh -ec '/sbin/kanidm --help && /sbin/kanidm-mail-sender --help' ;;
+    mariadb)
+        attempts=60
+        container=$("${sandbox[@]}" run --detach "${policy[@]}" \
+            --tmpfs /var/lib/mysql:rw,mode=1777 --tmpfs /run/mysqld:rw,mode=1777 \
+            -e MARIADB_ROOT_PASSWORD=disposable-root -e MARIADB_DATABASE=smoke \
+            -e MARIADB_USER=smoke -e MARIADB_PASSWORD=disposable-password "$image")
+        check=(/bin/sh -ec '
+            healthcheck.sh --connect --innodb_initialized
+            mariadb --protocol=tcp -h 127.0.0.1 -usmoke -pdisposable-password smoke -N -e "
+                CREATE TABLE IF NOT EXISTS probe (answer INT);
+                INSERT INTO probe VALUES (42);
+                SELECT answer FROM probe LIMIT 1;" | grep -Fx 42')
+        ;;
+    matter)
+        probe node -e '
+            for (const name of ["@serialport/bindings-cpp", "@stoprocent/bleno", "@stoprocent/noble",
+                                "@stoprocent/bluetooth-hci-socket", "usb"]) require(name)'
+        container=$("${sandbox[@]}" run --detach "${policy[@]}" --tmpfs /data:rw,mode=1777 \
+            -e HOME=/data "$image" --listen-address 127.0.0.1 --disable-dashboard)
+        check=(node -e '
+            const socket = new WebSocket("ws://127.0.0.1:5580/ws");
+            socket.onmessage = ({ data }) => {
+                const info = JSON.parse(data);
+                if (info.schema_version && info.sdk_version) process.exit(0);
+            };
+            socket.onerror = () => process.exit(1);
+            setTimeout(() => process.exit(1), 2000)')
+        ;;
+    paperless) probe python3 -c 'import django, ocrmypdf; print(django.get_version())' ;;
+    step-ca)
+        container=$("${sandbox[@]}" run --detach "${policy[@]}" -e STEPPATH=/tmp/step --entrypoint /bin/sh "$image" -ec '
+            printf "disposable-smoke-ca\n" > /tmp/ca-password
+            step ca init --deployment-type standalone --name smoke --dns localhost --address 127.0.0.1:9000 \
+                --provisioner smoke --password-file /tmp/ca-password
+            exec step-ca /tmp/step/config/ca.json --password-file /tmp/ca-password')
+        check=(curl -fsS --noproxy '*' --cacert /tmp/step/certs/root_ca.crt https://localhost:9000/health)
+        ;;
+    swetrix-api)
+        probe node -e '
+            const assert = require("node:assert/strict");
+            const fs = require("node:fs/promises");
+            const bcrypt = require("bcrypt");
+            const { chromium } = require("playwright");
+            (async () => {
+                assert(bcrypt.compareSync("smoke", bcrypt.hashSync("smoke", 4)));
+                const replay = await fs.readFile(require.resolve("rrvideo"), "utf8");
+                const executablePath = replay.match(/executablePath: "([^\"]+)"/)[1];
+                const browser = await chromium.launch({ executablePath });
+                try {
+                    const context = await browser.newContext({ recordVideo: { dir: "/tmp" } });
+                    const page = await context.newPage();
+                    await page.goto("data:text/html,<title>Swetrix</title>");
+                    assert.equal(await page.title(), "Swetrix");
+                    await page.waitForTimeout(300);
+                    const video = await page.video().path();
+                    await context.close();
+                    assert((await fs.stat(video)).size > 0);
+                } finally {
+                    await browser.close();
+                }
+            })().catch(error => { console.error(error); process.exitCode = 1; })'
+        ;;
+    temurin) probe /opt/java/openjdk/bin/java -version ;;
+    loki)
+        container=$("${sandbox[@]}" run --detach "${policy[@]}" --tmpfs /loki:rw,mode=1777 "$image" \
+            -config.file=/etc/loki/local-config.yaml -common.path-prefix=/tmp/loki -reporting.enabled=false)
+        check=(wget -qO- http://127.0.0.1:3100/ready)
+        ;;
+    nginx)
+        chmod 0755 "$work"
+        cat >"$work/bouncer.conf" <<'CONF'
+ENABLED=true
+API_URL=http://127.0.0.1:8081
+API_KEY=disposable-smoke-key
+MODE=stream
+APPSEC_URL=http://127.0.0.1:8081/appsec
+APPSEC_FAILURE_ACTION=deny
+APPSEC_DROP_UNREADABLE_BODY=true
+CONF
+        cat >"$work/nginx.conf" <<'CONF'
+load_module /usr/lib/nginx/modules/ndk_http_module.so;
+load_module /usr/lib/nginx/modules/ngx_http_lua_module.so;
+load_module /usr/lib/nginx/modules/ngx_stream_module.so;
+load_module /usr/lib/nginx/modules/ngx_http_request_deadline_module.so;
+pid /tmp/nginx.pid;
+error_log stderr;
+events {}
+http {
+    include /etc/nginx/conf.d/crowdsec.conf;
+    request_deadline 2s;
+    access_log off;
+    client_body_temp_path /tmp/body;
+    proxy_temp_path /tmp/proxy;
+    fastcgi_temp_path /tmp/fastcgi;
+    uwsgi_temp_path /tmp/uwsgi;
+    scgi_temp_path /tmp/scgi;
+    server {
+        listen 127.0.0.1:8080;
+        location = /health {
+            content_by_lua_block { ngx.say("ready") }
+        }
+        location = /framing-check {
+            access_by_lua_block { return }
+            content_by_lua_block {
+                -- Exercise the bouncer with a simulated unreadable body.
+                local request, variables = ngx.req, ngx.var
+                ngx.req = setmetatable({ http_version = function() return 2 end }, { __index = request })
+                ngx.var = setmetatable({ http_content_type = "application/grpc", request_may_have_body = "1" },
+                    { __index = variables })
+                local ok, _, status = require("crowdsec").AppSecCheck(variables.remote_addr)
+                ngx.req, ngx.var = request, variables
+                if ok or status ~= ngx.HTTP_FORBIDDEN then return ngx.exit(500) end
+                ngx.say("rejected")
+            }
+        }
+        location = /body-storage-check {
+            access_by_lua_block { return }
+            content_by_lua_block {
+                -- Simulate local temporary-file errors for an otherwise valid request.
+                local request, open = ngx.req, io.open
+                ngx.req = setmetatable({
+                    read_body = function() end,
+                    get_body_data = function() return nil end,
+                    get_body_file = function() return "/tmp/smoke-body" end
+                }, { __index = request })
+                local appsec = require("crowdsec").AppSecCheck
+                for _, failure in ipairs({ "open", "end", "set" }) do
+                    local closed = false
+                    io.open = function(path, ...)
+                        if path ~= "/tmp/smoke-body" then return open(path, ...) end
+                        if failure == "open" then return nil, "simulated open failure" end
+                        return {
+                            seek = function(_, mode)
+                                if mode == failure then return nil end
+                                return 1
+                            end,
+                            close = function() closed = true end
+                        }
+                    end
+                    local ok, _, status = appsec(ngx.var.remote_addr)
+                    io.open = open
+                    if ok or status ~= ngx.HTTP_FORBIDDEN or (failure ~= "open" and not closed) then
+                        ngx.req = request
+                        return ngx.exit(500)
+                    end
+                end
+                ngx.req = request
+                ngx.say("rejected")
+            }
+        }
+    }
+    server {
+        listen 127.0.0.1:8081;
+        access_by_lua_block { return }
+        location = /appsec { return 200 "{}"; }
+        location = /v1/decisions/stream { return 200 '{"new":[],"deleted":[]}'; }
+    }
+}
+CONF
+        chmod 0644 "$work/nginx.conf" "$work/bouncer.conf"
+        container=$("${sandbox[@]}" run --detach "${policy[@]}" \
+            --volume "$work/nginx.conf:/tmp/nginx.conf:ro" \
+            --volume "$work/bouncer.conf:/etc/crowdsec/bouncers/crowdsec-bouncer.conf:ro" \
+            "$image" -c /tmp/nginx.conf -g 'daemon off;')
+        check=(wget -qO- http://127.0.0.1:8080/health)
+        ;;
+    swetrix-frontend)
+        container=$("${sandbox[@]}" run --detach "${policy[@]}" -e BASE_URL=http://127.0.0.1:3000 \
+            -e API_ORIGIN=http://127.0.0.1:5005 -e HOME=/tmp "$image")
+        check=(node -e 'fetch("http://127.0.0.1:3000/ping").then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))')
+        ;;
+    valkey)
+        container=$("${sandbox[@]}" run --detach "${policy[@]}" \
+            --user 1000:1000 --tmpfs /data:rw,mode=1777 "$image" \
+            valkey-server --appendonly yes --maxmemory 64mb --maxmemory-policy noeviction)
+        check=(valkey-cli PING)
+        ;;
+    mosquitto)
+        mkdir -m 0755 "$work/mqtt"
+        chmod 0755 "$work"
+        cat >"$work/mqtt/mosquitto.conf" <<'CONF'
+listener 8883 127.0.0.1
+allow_anonymous false
+require_certificate true
+use_identity_as_username true
+cafile /run/test/ca.crt
+certfile /run/test/server.crt
+keyfile /run/test/server.key
+tls_version tlsv1.3
+CONF
+        openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:secp384r1 -noenc -days 1 \
+            -subj /CN=Smoke-test-CA -keyout "$work/mqtt/ca.key" -out "$work/mqtt/ca.crt"
+        for name in server client; do
+            subject=$name
+            if [[ $name == server ]]; then subject=localhost; fi
+            openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:secp384r1 -noenc \
+                -subj "/CN=$subject" -keyout "$work/mqtt/$name.key" -out "$work/mqtt/$name.csr"
+            openssl x509 -req -in "$work/mqtt/$name.csr" -CA "$work/mqtt/ca.crt" -CAkey "$work/mqtt/ca.key" \
+                -days 1 -out "$work/mqtt/$name.crt"
+        done
+        rm -- "$work/mqtt/ca.key" "$work/mqtt/"*.csr
+        cp -- containers/mosquitto/mosquitto-openssl.cnf "$work/mqtt/openssl.cnf"
+        chmod 0644 "$work/mqtt/"*
+        container=$("${sandbox[@]}" run --detach "${policy[@]}" \
+            --volume "$work/mqtt:/run/test:ro" --env OPENSSL_CONF=/run/test/openssl.cnf \
+            "$image" -c /run/test/mosquitto.conf)
+        mqtt=(--host localhost --port 8883 --cafile /run/test/ca.crt --cert /run/test/client.crt
+              --key /run/test/client.key --tls-version tlsv1.3)
+        check=(mosquitto_pub "${mqtt[@]}" --topic health --message ready --retain --qos 1)
+        ;;
+    grafana)
+        container=$("${sandbox[@]}" run --detach "${policy[@]}" \
+            --tmpfs /var/lib/grafana:rw,mode=1777 --tmpfs /var/log/grafana:rw,mode=1777 \
+            --env GF_SERVER_HTTP_ADDR=127.0.0.1 --env GF_ANALYTICS_REPORTING_ENABLED=false "$image")
+        check=(curl --fail --silent --show-error --noproxy '*' http://127.0.0.1:3000/api/health)
+        ;;
+    stalwart)
+        container=$("${sandbox[@]}" run --detach "${policy[@]}" \
+            --tmpfs /var/lib/stalwart:rw,mode=1777 \
+            --env STALWART_RECOVERY_MODE=1 --env STALWART_RECOVERY_MODE_BIND=127.0.0.1 \
+            --env STALWART_RECOVERY_MODE_PORT=8080 \
+            --env "STALWART_RECOVERY_ADMIN=smoke:$(openssl rand -hex 32)" "$image")
+        check=(curl --fail --silent --show-error --noproxy '*' http://127.0.0.1:8080/healthz/live)
+        ;;
+    *) exit 2 ;;
+esac
+
+if [[ -n "$container" ]]; then
+    wait_for_check "${check[@]}"
+fi
+
+case "$target" in
+    valkey|mosquitto|grafana|stalwart)
+        podman exec "$container" /bin/sh -eu -c '
+            test "$(id -u)" -ne 0
+            grep -Eq "^CapEff:[[:space:]]+0+$" /proc/self/status
+            grep -Eq "^NoNewPrivs:[[:space:]]+1$" /proc/self/status
+            process=1
+            case "$1" in
+                grafana|stalwart) process=$$ ;; # Check the musl-linked tools in repackaged images.
+            esac
+            grep -Fq /usr/local/lib/libhardened_malloc.so "/proc/$process/maps"
+            grep -Fq /lib/ld-musl- "/proc/$process/maps"
+            if touch /etc/container-smoke-test 2>/dev/null; then exit 1; fi
+        ' check "$target"
+        ;;
+esac
+
+case "$target" in
+    emdash)
+        podman exec "$container" node --input-type=module -e '
+            import assert from "node:assert/strict";
+            import { globSync } from "node:fs";
+            import { AstroSession, PERSIST_SYMBOL } from "./node_modules/astro/dist/core/session/runtime.js";
+
+            const [app] = globSync("dist/server/chunks/app_*.mjs");
+            const [driver] = globSync("dist/server/chunks/_virtual_astro_session-driver_*.mjs");
+            const manifest = Object.values(await import("./" + app)).find(value => value?.sessionConfig);
+            const driverFactory = (await import("./" + driver)).default;
+            const options = { config: manifest.sessionConfig, driverFactory, runtimeMode: "production" };
+            const cookies = new Map();
+            const response = new AstroSession({ ...options, cookies: {
+                get: name => cookies.get(name),
+                set: (name, value) => cookies.set(name, { value }),
+            } });
+            response.set("login-smoke", "persisted");
+            await response[PERSIST_SYMBOL]();
+            const nextRequest = new AstroSession({ ...options, cookies });
+            assert.equal(await nextRequest.get("login-smoke"), "persisted");
+        '
+        ;;
+    nginx)
+        [[ $(podman exec "$container" wget -qO- http://127.0.0.1:8080/framing-check) == rejected ]]
+        [[ $(podman exec "$container" wget -qO- http://127.0.0.1:8080/body-storage-check) == rejected ]]
+        ;;
+    valkey)
+        [[ $(podman exec "$container" valkey-cli SET smoke ok) == OK ]]
+        [[ $(podman exec "$container" valkey-cli GET smoke) == ok ]]
+        [[ $(podman exec "$container" valkey-cli EVAL 'return redis.call("GET", KEYS[1])' 1 smoke) == ok ]]
+        podman rm --force --time 3 "$container" >/dev/null
+        container=
+        chmod 0755 "$work"
+        printf 'bind 127.0.0.1\nsave ""\nappendonly no\nmaxmemory 96mb\nmaxmemory-policy noeviction\n' >"$work/redis.conf"
+        chmod 0644 "$work/redis.conf"
+        for command in explicit config; do
+            args=(/run/redis.conf)
+            if [[ $command == explicit ]]; then args=(valkey-server "${args[@]}"); fi
+            container=$("${sandbox[@]}" run --detach "${policy[@]}" --tmpfs /data:rw,mode=1777 \
+                --volume "$work/redis.conf:/run/redis.conf:ro" "$image" "${args[@]}")
+            wait_for_check valkey-cli PING
+            [[ $(podman exec "$container" valkey-cli --raw CONFIG GET maxmemory) == $'maxmemory\n100663296' ]]
+            podman rm --force --time 3 "$container" >/dev/null
+            container=
+        done
+        container=$("${sandbox[@]}" run --detach "${policy[@]}" --tmpfs /data:rw,mode=1777 \
+            "$image" --save "" --maxmemory 64mb)
+        wait_for_check valkey-cli PING
+        [[ $(podman exec "$container" valkey-cli --raw CONFIG GET maxmemory) == $'maxmemory\n67108864' ]]
+        ;;
+    mosquitto)
+        [[ $(podman exec "$container" mosquitto_sub "${mqtt[@]}" --topic health --qos 1 -C 1 -W 5) == ready ]]
+        ;;
+    grafana)
+        podman exec "$container" "${check[@]}" | jq -e '.database == "ok"' >/dev/null
+        ;;
+    stalwart)
+        podman exec "$container" /bin/busybox unzip -p /opt/stalwart-webui/webui.zip stalwart-app.json |
+            jq -e '.id == "webui" and (.version | test("^2\\.[0-9]+\\.[0-9]+$"))' >/dev/null
+        ;;
+esac

@@ -1,0 +1,29 @@
+#!/bin/sh
+set -eu
+
+target=25
+release=$(cat /etc/alpine-release)
+minor=${release#3.}
+minor=${minor%%.*}
+case "$release" in
+    3.23.*|3.24.*|3.25.*) ;;
+    *) printf 'Review the Alpine repository transition from %s\n' "$release" >&2; exit 1 ;;
+esac
+
+repositories=/etc/apk/repositories
+mirror='https?://(dl-cdn\.alpinelinux\.org/alpine|cdn\.alpinelinux\.org)'
+if grep -Evq "(^[[:space:]]*(#.*)?$|^$mirror/v3\.(23|24|25)/(main|community)/?$)" "$repositories"; then
+    printf 'Review the Alpine repository configuration before updating this image.\n' >&2
+    exit 1
+fi
+sed -E -i "s#^$mirror/#https://dl-cdn.alpinelinux.org/alpine/#" "$repositories"
+while [ "$minor" -lt "$target" ]; do
+    minor=$((minor + 1))
+    sed -E -i "s|^https?://dl-cdn\.alpinelinux\.org/alpine/v3\.[0-9]+/|https://dl-cdn.alpinelinux.org/alpine/v3.$minor/|" "$repositories"
+    apk upgrade --no-cache --available
+done
+apk upgrade --no-cache
+case "$(cat /etc/alpine-release)" in
+    3.25.*) ;;
+    *) printf 'The Alpine 3.25 base upgrade did not complete.\n' >&2; exit 1 ;;
+esac

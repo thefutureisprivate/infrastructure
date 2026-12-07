@@ -1,0 +1,31 @@
+# Record interventions that actually execute, including fail-closed AppSec decisions.
+--- crowdsec.lua
++++ crowdsec.lua
+@@ -916,16 +916,19 @@
+   if not ok then
+       if remediation == "ban" then
+         ngx.log(ngx.ALERT, "[Crowdsec] denied '" .. ip .. "' with '"..remediation.."' (by " .. flag.Flags[remediationSource] .. ")")
++        ngx.ctx.website_waf = remediationSource == flag.APPSEC_SOURCE and "appsec" or "ip_decision"
+         ban.apply(ret_code)
+         return
+       end
+       if remediation == "challenge" then
+         if appsec_response ~= nil then
+           ngx.log(ngx.DEBUG, "[Crowdsec] challenge '" .. ip .. "' (by " .. flag.Flags[remediationSource] .. ")")
++          ngx.ctx.website_waf = remediationSource == flag.APPSEC_SOURCE and "appsec" or "ip_decision"
+           challenge.apply(ret_code, appsec_response.body, appsec_response.headers, appsec_response.cookies)
+           return
+         else
+           ngx.log(ngx.ERR, "[Crowdsec] challenge remediation for '" .. ip .. "' but no response data, falling back to ban")
++          ngx.ctx.website_waf = remediationSource == flag.APPSEC_SOURCE and "appsec" or "ip_decision"
+           ban.apply(ret_code)
+           return
+         end
+@@ -957,6 +960,7 @@
+                 ngx.log(ngx.ERR, "Lua shared dict (crowdsec cache) is full, please increase dict size in config")
+               end
+               ngx.log(ngx.ALERT, "[Crowdsec] denied '" .. ip .. "' with '"..remediation.."'")
++              ngx.ctx.website_waf = remediationSource == flag.APPSEC_SOURCE and "appsec" or "ip_decision"
+               captcha.apply()
+               return
+           end

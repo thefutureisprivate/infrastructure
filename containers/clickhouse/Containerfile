@@ -1,0 +1,4 @@
+FROM docker.io/clickhouse/clickhouse-server:26.11.12.3-alpine@sha256:d8d3543461848603aad233a644129c5cfe25a519904c6e317ead14d7dd90f5e0
+USER 0:0
+RUN apk upgrade --no-cache
+USER 101:101

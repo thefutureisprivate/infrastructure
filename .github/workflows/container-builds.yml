@@ -1,0 +1,237 @@
+---
+name: "Build and publish one container release"
+
+"on":
+  workflow_call:
+    inputs:
+      target:
+        type: "string"
+        required: true
+      context:
+        type: "string"
+        default: "containers"
+      allocator:
+        type: "boolean"
+        default: false
+      allocator-artifact-id:
+        type: "string"
+      allocator-sha256:
+        type: "string"
+      series:
+        type: "string"
+        required: true
+      version-image:
+        type: "string"
+
+permissions:
+  contents: "read"
+
+jobs:
+  build:
+    uses: "./.github/workflows/container-image.yml"
+    with:
+      target: "${{ inputs.target }}"
+      context: "${{ inputs.context }}"
+      allocator: "${{ inputs.allocator }}"
+      allocator-artifact-id: "${{ inputs.allocator-artifact-id }}"
+      allocator-sha256: "${{ inputs.allocator-sha256 }}"
+      series: "${{ inputs.series }}"
+      version-image: "${{ inputs.version-image }}"
+      upload: true
+
+  refresh-scan:
+    name: "Refresh the vulnerability verdict for a reused build"
+    needs: "build"
+    if: "${{ needs.build.outputs.run-attempt != github.run_attempt }}"
+    runs-on: "ubuntu-26.04"
+    timeout-minutes: 20
+    permissions:
+      contents: "read"
+    outputs:
+      run-attempt: "${{ steps.verdict.outputs.run-attempt }}"
+    steps:
+      - name: "Check out the repository"
+        uses: "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1" # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: "Download the immutable archive from this image's build"
+        uses: "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333" # v8.0.2
+        with:
+          artifact-ids: "${{ needs.build.outputs.artifact-id }}"
+
+      - name: "Verify the archive matches the qualified image"
+        env:
+          IMAGE_SHA256: "${{ needs.build.outputs.image-sha256 }}"
+        run: |
+          set -euo pipefail
+          [[ $IMAGE_SHA256 =~ ^[a-f0-9]{64}$ ]]
+          printf '%s  image.tar\n' "$IMAGE_SHA256" | sha256sum --check --strict
+
+      - name: "Scan the image with Trivy and Grype"
+        uses: "./.github/actions/scan-image"
+        with:
+          report-name: "${{ inputs.target }}-retry-${{ github.run_attempt }}-vulnerability-reports"
+          trivy-cache: "false"
+
+      - name: "Require both reports and reject fixable high and critical vulnerabilities"
+        id: "verdict"
+        run: |
+          set -euo pipefail
+          containers/check-vulnerabilities trivy.json grype.json
+          printf 'run-attempt=%s\n' "$GITHUB_RUN_ATTEMPT" >>"$GITHUB_OUTPUT"
+
+  publish:
+    needs: ["build", "refresh-scan"]
+    if: >-
+      ${{ !cancelled() && needs.build.result == 'success'
+      && needs.build.outputs.smoke == 'success' && github.event_name != 'pull_request'
+      && github.repository == 'thefutureisprivate/infrastructure' && github.ref == 'refs/heads/main' }}
+    runs-on: "ubuntu-26.04"
+    timeout-minutes: 15
+    permissions:
+      contents: "read"
+      attestations: "write"
+      packages: "write"
+      id-token: "write"
+    steps:
+      - name: "Require a qualified archive and a current scan"
+        env:
+          ARTIFACT_ID: "${{ needs.build.outputs.artifact-id }}"
+          BUILD_RUN_ATTEMPT: "${{ needs.build.outputs.run-attempt }}"
+          SCAN_RUN_ATTEMPT: "${{ needs.refresh-scan.outputs.run-attempt }}"
+          SCAN_RESULT: "${{ needs.refresh-scan.result }}"
+        run: |
+          set -euo pipefail
+          [[ $ARTIFACT_ID =~ ^[1-9][0-9]*$ ]]
+          if [[ $BUILD_RUN_ATTEMPT != "$GITHUB_RUN_ATTEMPT" &&
+                ( $SCAN_RESULT != success || $SCAN_RUN_ATTEMPT != "$GITHUB_RUN_ATTEMPT" ) ]]; then
+            printf 'This retry needs a fresh passing scan. Rerun all jobs or start a new build.\n' >&2
+            exit 1
+          fi
+
+      - name: "Download the immutable archive from this image's build"
+        uses: "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333" # v8.0.2
+        with:
+          artifact-ids: "${{ needs.build.outputs.artifact-id }}"
+
+      - name: "Install signed registry tooling"
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends skopeo
+
+      - name: "Install Cosign"
+        uses: "sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab" # v4.1.4
+        with:
+          cosign-release: "v3.1.6"
+
+      - name: "Stage the verified image digest"
+        id: "staged"
+        env:
+          GHCR_TOKEN: "${{ github.token }}"
+          TARGET: "${{ inputs.target }}"
+          RELEASE_SERIES: "${{ inputs.series }}"
+          IMAGE_SHA256: "${{ needs.build.outputs.image-sha256 }}"
+          SBOM_SHA256: "${{ needs.build.outputs.sbom-sha256 }}"
+          BUILD_RUN_ATTEMPT: "${{ needs.build.outputs.run-attempt }}"
+        run: |
+          set -euo pipefail
+          [[ $IMAGE_SHA256 =~ ^[a-f0-9]{64}$ && $SBOM_SHA256 =~ ^[a-f0-9]{64}$ ]]
+          [[ $GITHUB_RUN_NUMBER =~ ^[1-9][0-9]{0,14}$ && $BUILD_RUN_ATTEMPT =~ ^[1-9][0-9]{0,14}$ ]]
+          printf '%s  image.tar\n%s  image.spdx.json\n' "$IMAGE_SHA256" "$SBOM_SHA256" |
+            sha256sum --check --strict
+          skopeo inspect --config oci-archive:image.tar |
+            jq -e --arg series "$RELEASE_SERIES" --arg revision "$GITHUB_SHA" --arg target "$TARGET" \
+              --arg run "$GITHUB_RUN_NUMBER" --arg attempt "$BUILD_RUN_ATTEMPT" \
+              '.config.Labels |
+                .["io.napiany.release-series"] == $series and
+                .["org.opencontainers.image.revision"] == $revision and
+                .["io.napiany.build-target"] == $target and
+                .["io.napiany.build-run-number"] == $run and
+                .["io.napiany.build-run-attempt"] == $attempt' >/dev/null
+          export DOCKER_CONFIG="$RUNNER_TEMP/docker-auth"
+          export REGISTRY_AUTH_FILE="$DOCKER_CONFIG/config.json"
+          mkdir -m 0700 "$DOCKER_CONFIG"
+          printf '%s' "$GHCR_TOKEN" | skopeo login --authfile "$REGISTRY_AUTH_FILE" \
+            --username "$GITHUB_ACTOR" --password-stdin ghcr.io
+          unset GHCR_TOKEN
+          image="ghcr.io/$GITHUB_REPOSITORY/$TARGET"
+          skopeo copy --preserve-digests --digestfile "$RUNNER_TEMP/image.digest" \
+            oci-archive:image.tar "docker://$image:build-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          digest=$(cat "$RUNNER_TEMP/image.digest")
+          [[ $digest =~ ^sha256:[a-f0-9]{64}$ ]]
+          printf 'DOCKER_CONFIG=%s\nREGISTRY_AUTH_FILE=%s\n' "$DOCKER_CONFIG" "$REGISTRY_AUTH_FILE" >>"$GITHUB_ENV"
+          printf 'image=%s\ndigest=%s\n' "$image" "$digest" >>"$GITHUB_OUTPUT"
+
+      - name: "Attest build provenance for the staged digest"
+        uses: "actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6" # v4.2.2
+        with:
+          subject-name: "${{ steps.staged.outputs.image }}"
+          subject-digest: "${{ steps.staged.outputs.digest }}"
+          push-to-registry: true
+          create-storage-record: false
+
+      - name: "Attest the SPDX SBOM for the staged digest"
+        uses: "actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6" # v4.2.2
+        with:
+          subject-name: "${{ steps.staged.outputs.image }}"
+          subject-digest: "${{ steps.staged.outputs.digest }}"
+          sbom-path: "image.spdx.json"
+          push-to-registry: true
+          create-storage-record: false
+
+      - name: "Verify both attestations, sign and promote"
+        env:
+          GH_TOKEN: "${{ github.token }}"
+          image: "${{ steps.staged.outputs.image }}"
+          digest: "${{ steps.staged.outputs.digest }}"
+          RELEASE_SERIES: "${{ inputs.series }}"
+          BUILD_RUN_ATTEMPT: "${{ needs.build.outputs.run-attempt }}"
+        run: |
+          set -euo pipefail
+          require_current_release() {
+            local main_head current status published_run published_attempt
+            main_head=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
+            if [[ $main_head != "$GITHUB_SHA" ]]; then
+              printf 'This run is for %s but main is at %s. Skipping promotion.\n' "$GITHUB_SHA" "$main_head"
+              exit 0
+            fi
+            current=$(skopeo inspect --no-tags "docker://$image:$RELEASE_SERIES" 2>"$RUNNER_TEMP/tag-error") || {
+              status=$?
+              # Skopeo exits 2 when the image does not exist.
+              if (( status == 2 )); then return 0; fi
+              cat "$RUNNER_TEMP/tag-error" >&2
+              exit "$status"
+            }
+            published_run=$(jq -er '.Labels["io.napiany.build-run-number"]' <<<"$current")
+            published_attempt=$(jq -er '.Labels["io.napiany.build-run-attempt"]' <<<"$current")
+            if [[ ! $published_run =~ ^[1-9][0-9]{0,14}$ || ! $published_attempt =~ ^[1-9][0-9]{0,14}$ ]]; then
+              printf 'The published release has invalid build-order labels.\n' >&2
+              exit 1
+            fi
+            if (( published_run > GITHUB_RUN_NUMBER ||
+                  (published_run == GITHUB_RUN_NUMBER && published_attempt >= BUILD_RUN_ATTEMPT) )); then
+              printf 'Release already has build %s/%s. Skipping build %s/%s.\n' \
+                "$published_run" "$published_attempt" "$GITHUB_RUN_NUMBER" "$BUILD_RUN_ATTEMPT"
+              exit 0
+            fi
+          }
+
+          for predicate in https://slsa.dev/provenance/v1 https://spdx.dev/Document; do
+            gh attestation verify "oci://$image@$digest" --bundle-from-oci --repo "$GITHUB_REPOSITORY" \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/container-builds.yml" \
+              --source-ref refs/heads/main --source-digest "$GITHUB_SHA" --deny-self-hosted-runners \
+              --predicate-type "$predicate"
+          done
+          require_current_release
+          identity="https://github.com/$GITHUB_REPOSITORY/.github/workflows/container-builds.yml"
+          cosign sign --yes "$image@$digest"
+          cosign verify --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            --certificate-identity "$identity@refs/heads/main" "$image@$digest" >/dev/null
+          require_current_release
+          skopeo copy --preserve-digests "docker://$image@$digest" "docker://$image:$RELEASE_SERIES"
+          printf '%s:%s@%s\n' "$image" "$RELEASE_SERIES" "$digest" >>"$GITHUB_STEP_SUMMARY"
+
+      - name: "Remove the registry credential"
+        if: "${{ always() }}"
+        run: 'rm -f -- "$RUNNER_TEMP/docker-auth/config.json"'

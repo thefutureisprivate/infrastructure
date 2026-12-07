@@ -1,0 +1,12 @@
+ARG ALLOCATOR_IMAGE=localhost/infrastructure-hardened-malloc:build
+FROM ${ALLOCATOR_IMAGE} AS allocator
+FROM ghcr.io/home-assistant/home-assistant:2026.12.0@sha256:c9919da0a62f34530d1c640e15c4ec145e86360e22c30d6c55fb59304824f6b6
+USER 0:0
+COPY common/upgrade-alpine /tmp/upgrade-alpine
+RUN sh /tmp/upgrade-alpine && rm /tmp/upgrade-alpine
+ENV HOME=/config PYTHONMALLOC=malloc PYTHONDONTWRITEBYTECODE=1
+ENTRYPOINT ["/usr/local/bin/python3", "-m", "homeassistant"]
+CMD ["--config", "/config"]
+COPY --from=allocator /output/libhardened_malloc.so /usr/local/lib/
+ENV LD_PRELOAD=/usr/local/lib/libhardened_malloc.so
+USER 1000:1000

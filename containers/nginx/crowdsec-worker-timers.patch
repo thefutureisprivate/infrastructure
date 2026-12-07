@@ -1,0 +1,32 @@
+--- crowdsec.lua
++++ crowdsec.lua
+@@ -302,6 +302,16 @@
+     return
+   end
+ 
++  -- A replacement worker inherits the shared cache and may send metrics
++  -- immediately. Cosockets are only available once its timer can run.
++  if ngx.get_phase() == "init_worker" then
++    local ok, err = ngx.timer.at(0, csmod.SetupMetrics)
++    if not ok then
++      ngx.log(ngx.ERR, "Failed to start the CrowdSec metrics timer: " .. (err or "unknown"))
++    end
++    return
++  end
++
+   local function Setup_metrics_timer()
+     if ngx.worker.exiting() then
+       ngx.log(ngx.INFO, "worker is exiting, not setting up metrics timer")
+@@ -340,10 +350,8 @@
+     if forcible then
+       ngx.log(ngx.ERR, "Lua shared dict (crowdsec cache) is full, please increase dict size in config")
+     end
+-    --
+-    --TODO rename the cache key
+-    Setup_metrics_timer()
+-  end
++  end
++  Setup_metrics_timer()
+ end
+ 
+ 

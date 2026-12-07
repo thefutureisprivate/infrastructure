@@ -1,0 +1,11 @@
+config_diagnostics = 1
+openssl_conf = openssl_init
+
+[openssl_init]
+ssl_conf = tls_config
+
+[tls_config]
+system_default = mqtt_tls
+
+[mqtt_tls]
+Groups = X25519MLKEM768

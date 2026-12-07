@@ -1,0 +1,17 @@
+ARG ALLOCATOR_IMAGE=localhost/infrastructure-hardened-malloc:build
+FROM ${ALLOCATOR_IMAGE} AS allocator
+FROM docker.io/grafana/loki:3.7.11@sha256:4c86f2ad5003304c8da84d29da2279b04eb999d716f8089c88e4fa4a44b0781e AS upstream
+FROM docker.io/library/alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
+RUN apk add --no-cache ca-certificates tzdata \
+    && apk upgrade --no-cache \
+    && addgroup -S -g 10001 loki \
+    && adduser -S -D -H -u 10001 -G loki loki \
+    && install -d -o 10001 -g 10001 /loki
+COPY --from=upstream /usr/bin/loki /usr/bin/loki
+COPY --from=upstream /etc/loki/ /etc/loki/
+COPY --from=allocator /output/libhardened_malloc.so /usr/local/lib/
+ENV LD_PRELOAD=/usr/local/lib/libhardened_malloc.so
+USER 10001:10001
+EXPOSE 3100
+ENTRYPOINT ["/usr/bin/loki"]
+CMD ["-config.file=/etc/loki/local-config.yaml"]

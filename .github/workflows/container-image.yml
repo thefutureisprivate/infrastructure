@@ -1,0 +1,259 @@
+---
+name: "Build and qualify one container image"
+
+"on":
+  workflow_call:
+    inputs:
+      target:
+        type: "string"
+        required: true
+      context:
+        type: "string"
+        default: "containers"
+      allocator:
+        type: "boolean"
+        default: false
+      allocator-artifact-id:
+        type: "string"
+      allocator-sha256:
+        type: "string"
+      experimental-smoke:
+        type: "boolean"
+        default: false
+      series:
+        type: "string"
+      version-image:
+        type: "string"
+      upload:
+        type: "boolean"
+        default: false
+
+    outputs:
+      artifact-id:
+        value: "${{ jobs.build.outputs.artifact-id }}"
+      image-sha256:
+        value: "${{ jobs.build.outputs.image-sha256 }}"
+      sbom-sha256:
+        value: "${{ jobs.build.outputs.sbom-sha256 }}"
+      run-attempt:
+        value: "${{ jobs.build.outputs.run-attempt }}"
+      smoke:
+        value: "${{ jobs.build.outputs.smoke }}"
+
+permissions:
+  contents: "read"
+
+env:
+  ALLOCATOR_IMAGE: "localhost/infrastructure-hardened-malloc:build"
+
+jobs:
+  build:
+    runs-on: "ubuntu-26.04"
+    timeout-minutes: 40
+    outputs:
+      artifact-id: "${{ steps.upload.outputs.artifact-id }}"
+      image-sha256: "${{ steps.image-hash.outputs.sha256 }}"
+      sbom-sha256: "${{ steps.sbom-hash.outputs.sha256 }}"
+      smoke: "${{ steps.smoke.outcome }}"
+      run-attempt: "${{ github.run_attempt }}"
+    env:
+      CANDIDATE: "localhost/infrastructure-${{ inputs.target }}:test"
+    steps:
+      - name: "Check out the repository"
+        uses: "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1" # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: "Install signed Podman and gVisor packages"
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error https://gvisor.dev/archive.key -o gvisor.key
+          echo '757d2ebdf00cdc5661f88443e2bea848d3e2ded0780cbcd2d811be05e0c1d5dd  gvisor.key' | sha256sum -c -
+          sudo gpg --dearmor -o /usr/share/keyrings/gvisor-ci.gpg gvisor.key
+          printf '%s %s\n' 'deb [signed-by=/usr/share/keyrings/gvisor-ci.gpg]' \
+            'https://storage.googleapis.com/gvisor/releases release main' \
+            | sudo tee /etc/apt/sources.list.d/gvisor-ci.list >/dev/null
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends podman runsc uidmap slirp4netns
+
+      - name: "Download the shared allocator OCI archive"
+        if: "inputs.allocator"
+        uses: "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333" # v8.0.2
+        with:
+          artifact-ids: "${{ inputs.allocator-artifact-id }}"
+          path: "${{ runner.temp }}/allocator"
+
+      - name: "Build and archive with rootless Podman"
+        env:
+          ALLOCATOR_SHA256: "${{ inputs.allocator-sha256 }}"
+          USE_ALLOCATOR: "${{ inputs.allocator }}"
+          BUILD_CONTEXT: "${{ inputs.context }}"
+          RELEASE_SERIES: "${{ inputs.series }}"
+          VERSION_IMAGE: "${{ inputs.version-image }}"
+          TARGET: "${{ inputs.target }}"
+        run: |
+          set -euo pipefail
+          [[ $(podman info --format '{{.Host.Security.Rootless}}') == true ]]
+          context=${BUILD_CONTEXT:-containers}
+          recipe="containers/$TARGET/Containerfile"
+          args=(--pull=missing --no-cache --file "$recipe" --tag "$CANDIDATE"
+                --build-arg "SOURCE_DATE_EPOCH=$(git show -s --format=%ct)"
+                --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+                --label "org.opencontainers.image.revision=$GITHUB_SHA"
+                --label "io.napiany.build-target=$TARGET"
+                --label "io.napiany.build-run-number=$GITHUB_RUN_NUMBER"
+                --label "io.napiany.build-run-attempt=$GITHUB_RUN_ATTEMPT")
+
+          # A FROM can reuse an earlier stage or the verified local allocator.
+          declare -A defaults=() stages=()
+          upstream_version=
+          while read -r instruction argument alias stage; do
+            if [[ $instruction == ARG && $argument == *=* ]]; then
+              defaults["${argument%%=*}"]=${argument#*=}
+            fi
+            [[ $instruction == FROM ]] || continue
+            reference=$argument
+            if [[ $argument =~ ^\$\{([A-Z_]+)\}$ ]]; then
+              reference=${defaults[${BASH_REMATCH[1]}]:-$argument}
+            fi
+            if [[ $reference == scratch || ${stages[$reference]:-} == true ||
+                  ( $argument == "\${ALLOCATOR_IMAGE}" && $USE_ALLOCATOR == true ) ]]; then
+              :
+            elif [[ ! $reference =~ ^[a-z0-9.-]+/[a-z0-9._/-]+:[a-zA-Z0-9._-]+@sha256:[a-f0-9]{64}$ ||
+                  $reference == ghcr.io/thefutureisprivate/infrastructure/* ]]; then
+              printf 'Expected an independent, digest-pinned upstream for %s\n' "$recipe" >&2
+              exit 1
+            fi
+            if [[ -n $VERSION_IMAGE && $reference == "$VERSION_IMAGE:"* ]]; then
+              upstream_version=${reference#"$VERSION_IMAGE:"}
+              upstream_version=${upstream_version%@*}
+            fi
+            if [[ $alias == AS ]]; then stages["$stage"]=true; fi
+            if [[ $TARGET == nginx && $stage == alpine ]]; then nginx_base=$reference; fi
+          done <"$recipe"
+
+          if [[ $TARGET == nginx ]]; then
+            # Lock the build and its signed release metadata to the same Alpine package.
+            nginx_package=$(podman run --rm --pull=missing "$nginx_base" sh -ec '
+              sed -i "s|http://|https://|g" /etc/apk/repositories
+              apk update -q
+              apk search -x nginx
+            ')
+            [[ $nginx_package =~ ^nginx-([0-9]+\.[0-9]+\.[0-9]+)-r[0-9]+$ ]]
+            upstream_version=${BASH_REMATCH[1]}
+            args+=(--build-arg "NGINX_PACKAGE=nginx=${nginx_package#nginx-}")
+          elif [[ $TARGET == emdash ]]; then
+            upstream_version=$(jq -er '.packages["node_modules/emdash"].version' "$context/package-lock.json")
+          fi
+
+          if [[ -n $RELEASE_SERIES ]]; then
+            if [[ -z $upstream_version ]]; then upstream_version=${defaults[APP_VERSION]:-}; fi
+            case "$upstream_version" in
+              *-jre-alpine) upstream_version=${upstream_version%-jre-alpine} ;;
+              *-alpine) upstream_version=${upstream_version%-alpine} ;;
+            esac
+            upstream_version=${upstream_version#v}
+            if [[ ! $RELEASE_SERIES =~ ^[0-9]+(\.[0-9]+)*$ ||
+                  ! $upstream_version =~ ^[0-9]+(\.[0-9]+)*$ ||
+                  ( $upstream_version != "$RELEASE_SERIES" && $upstream_version != "$RELEASE_SERIES".* ) ]]; then
+              printf '%s upstream version %q does not match release series %q.\n' \
+                "$TARGET" "$upstream_version" "$RELEASE_SERIES" >&2
+              exit 1
+            fi
+            args+=(--label "org.opencontainers.image.version=$upstream_version"
+                   --label "io.napiany.release-series=$RELEASE_SERIES")
+          fi
+
+          if [[ $TARGET == certbot ]]; then args+=(--build-arg CERTBOT_RUNTIME_USER=65532:65532); fi
+
+          if [[ $USE_ALLOCATOR == true ]]; then
+            archive="$RUNNER_TEMP/allocator/allocator.tar"
+            [[ $ALLOCATOR_SHA256 =~ ^[a-f0-9]{64}$ ]]
+            printf '%s  %s\n' "$ALLOCATOR_SHA256" "$archive" | sha256sum --check --strict
+            podman load --input "$archive"
+            args+=(--build-arg "ALLOCATOR_IMAGE=$ALLOCATOR_IMAGE")
+          fi
+          podman build "${args[@]}" "$context"
+          user=$(podman image inspect --format '{{.Config.User}}' "$CANDIDATE")
+          if [[ ! $user =~ ^[1-9][0-9]*:[1-9][0-9]*$ ]]; then
+            printf 'Expected a non-root image UID and GID, found %q\n' "$user" >&2
+            exit 1
+          fi
+          podman save --format oci-archive --output image.tar "$CANDIDATE"
+
+      - name: "Hash the archive before qualification"
+        id: "image-hash"
+        if: "inputs.upload"
+        run: |
+          set -euo pipefail
+          read -r sha256 _ < <(sha256sum image.tar)
+          printf 'sha256=%s\n' "$sha256" >>"$GITHUB_OUTPUT"
+
+      - name: "Test the image with rootless Podman and gVisor"
+        id: "smoke"
+        continue-on-error: true
+        env:
+          TARGET: "${{ inputs.target }}"
+        run: 'containers/smoke-test "$TARGET" "$CANDIDATE"'
+
+      - name: "Scan the image with Trivy and Grype"
+        uses: "./.github/actions/scan-image"
+        with:
+          report-name: "${{ inputs.target }}-vulnerability-reports"
+
+      - name: "Require both reports and reject fixable high and critical vulnerabilities"
+        run: "containers/check-vulnerabilities trivy.json grype.json"
+
+      - name: "Require the sandbox smoke test before publication"
+        if: "steps.smoke.outcome != 'success' && !inputs.experimental-smoke"
+        run: 'printf "Sandbox smoke test failed.\n" >&2; exit 1'
+
+      - name: "Generate the SPDX software bill of materials with Syft"
+        uses: "anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56" # v0.24.4
+        with:
+          image: "oci-archive:image.tar"
+          syft-version: "v1.57.2"
+          format: "spdx-json"
+          output-file: "image.spdx.json"
+          upload-artifact: false
+          upload-release-assets: false
+
+      - name: "Verify the qualified archive and hash its SBOM"
+        id: "sbom-hash"
+        if: "inputs.upload"
+        env:
+          IMAGE_SHA256: "${{ steps.image-hash.outputs.sha256 }}"
+        run: |
+          set -euo pipefail
+          printf '%s  image.tar\n' "$IMAGE_SHA256" | sha256sum --check --strict
+          read -r sha256 _ < <(sha256sum image.spdx.json)
+          printf 'sha256=%s\n' "$sha256" >>"$GITHUB_OUTPUT"
+
+      - name: "Upload this image's qualified archive and SBOM"
+        id: "upload"
+        if: "inputs.upload"
+        uses: "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9" # v7.0.2
+        with:
+          name: "${{ inputs.target }}-oci-${{ github.run_attempt }}"
+          path: |
+            image.tar
+            image.spdx.json
+          retention-days: 7
+          if-no-files-found: "error"
+
+  qualification:
+    name: "Experimental gVisor qualification"
+    needs: "build"
+    if: "${{ always() && !cancelled() && inputs.experimental-smoke && needs.build.outputs.smoke != '' }}"
+    runs-on: "ubuntu-26.04"
+    timeout-minutes: 2
+    permissions: {}
+    continue-on-error: true
+    env:
+      SMOKE_OUTCOME: "${{ needs.build.outputs.smoke }}"
+    steps:
+      - name: "Report the compatibility result"
+        run: |
+          if [[ $SMOKE_OUTCOME == success ]]; then exit 0; fi
+          printf '::warning::Experimental gVisor probe did not pass. See the image build log.\n'
+          exit 1

@@ -1,0 +1,19 @@
+#!/bin/sh
+# Require the hardening properties of binaries built in the container.
+set -eu
+export LC_ALL=C
+kind=$1
+shift
+for binary do
+    echo "Checking $binary"
+    headers=$(llvm-readelf -h -l -d -s "$binary")
+    printf '%s\n' "$headers" | grep -Eq 'Type: +DYN'
+    printf '%s\n' "$headers" | grep -q 'GNU_RELRO'
+    printf '%s\n' "$headers" | grep -Eq 'GNU_STACK .* RW +0x'
+    printf '%s\n' "$headers" | grep -q 'BIND_NOW'
+    printf '%s\n' "$headers" | grep -q '__stack_chk_fail'
+    if [ "$kind" = executable ]; then
+        printf '%s\n' "$headers" | grep -Eq 'FLAGS_1.*PIE'
+        printf '%s\n' "$headers" | grep -q 'lib/ld-musl-'
+    fi
+done

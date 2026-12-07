@@ -1,0 +1,26 @@
+FROM docker.io/library/alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc AS build
+RUN apk add --no-cache build-base clang git linux-headers lld llvm openssh-keygen \
+    && apk upgrade --no-cache
+ENV CC=clang CXX=clang++ AR=llvm-ar RANLIB=llvm-ranlib
+ENV HARDENED_MALLOC_REF=refs/tags/2026120600
+COPY common/check-elf /usr/local/bin/
+COPY common/grapheneos-allowed-signers /usr/local/share/
+WORKDIR /usr/src/hardened_malloc
+RUN git init --quiet \
+    && git fetch --no-tags --depth=1 https://github.com/GrapheneOS/hardened_malloc.git \
+        "$HARDENED_MALLOC_REF:$HARDENED_MALLOC_REF"
+RUN --network=none set -eu; \
+    tag=$(git rev-parse --verify "${HARDENED_MALLOC_REF}^{tag}"); \
+    if [ "$tag" != efc88442ad654ee79aea36d690ff61fd46c25b46 ]; then \
+        printf 'Unexpected hardened_malloc tag object for %s\n' "$HARDENED_MALLOC_REF" >&2; \
+        exit 1; \
+    fi; \
+    git -c gpg.ssh.allowedSignersFile=/usr/local/share/grapheneos-allowed-signers verify-tag "$tag"; \
+    git checkout --quiet --detach "${tag}^{commit}"; \
+    make -j4 LDFLAGS=-fuse-ld=lld CONFIG_NATIVE=false CONFIG_CXX_ALLOCATOR=false; \
+    check-elf library out/libhardened_malloc.so; \
+    install -D -m 0755 out/libhardened_malloc.so /output/libhardened_malloc.so
+
+FROM scratch
+COPY --from=build /output/libhardened_malloc.so /output/
+USER 65532:65532

@@ -1,0 +1,22 @@
+FROM docker.io/library/node:26.14.0-alpine@sha256:454d0b047f8c94058fee4e5c4c05c6ff84eb61989321c334cbb6f343f295a9eb AS runtime
+RUN sed -i 's|http://|https://|g' /etc/apk/repositories \
+    && apk upgrade --no-cache \
+    && install -d -o 1000 -g 1000 /app /app/data
+WORKDIR /app
+ENV ASTRO_TELEMETRY_DISABLED=1 HOST=0.0.0.0 PORT=4321 DATA_DIR=/app/data
+USER 1000:1000
+
+FROM runtime AS build
+COPY --chown=1000:1000 package.json package-lock.json ./
+RUN npm ci --no-audit --no-fund
+COPY --chown=1000:1000 astro.config.mjs ./
+COPY --chown=1000:1000 src/ ./src/
+RUN npm run build
+
+FROM runtime
+ENV NODE_ENV=production
+COPY --from=build --chown=1000:1000 /app/node_modules ./node_modules
+COPY --from=build --chown=1000:1000 /app/dist ./dist
+COPY --from=build --chown=1000:1000 /app/package.json ./
+EXPOSE 4321
+CMD ["node", "dist/server/entry.mjs"]

@@ -1,0 +1,16 @@
+ARG ALLOCATOR_IMAGE=localhost/infrastructure-hardened-malloc:build
+FROM ${ALLOCATOR_IMAGE} AS allocator
+FROM docker.io/library/eclipse-temurin:25-jre-alpine@sha256:69c2a26e9894016e274c880fa542956d005b3755f84db765145185e87405bd89 AS upstream
+FROM docker.io/library/alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
+RUN apk add --no-cache ca-certificates coreutils fontconfig musl-locales musl-locales-lang \
+        openssl p11-kit-trust ttf-dejavu tzdata \
+    && apk upgrade --no-cache
+COPY --from=upstream /opt/java/openjdk/ /opt/java/openjdk/
+COPY --from=upstream /__cacert_entrypoint.sh /__cacert_entrypoint.sh
+COPY --from=allocator /output/libhardened_malloc.so /usr/local/lib/
+ENV LD_PRELOAD=/usr/local/lib/libhardened_malloc.so JAVA_HOME=/opt/java/openjdk \
+    LANG=en_US.UTF-8 LANGUAGE=en_US:en LC_ALL=en_US.UTF-8
+ENV PATH="${JAVA_HOME}/bin:${PATH}"
+USER 1000:1000
+ENTRYPOINT ["/__cacert_entrypoint.sh"]
+CMD []
