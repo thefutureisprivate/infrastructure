@@ -7,9 +7,14 @@ RUN apk add --no-cache ca-certificates chromium ffmpeg font-dejavu font-liberati
     && apk upgrade --no-cache
 WORKDIR /app
 COPY --from=upstream /app/ /app/
-RUN npm pkg set dependencies.multer=2.5.0 dependencies.engine.io=6.6.13 \
-        overrides.multer=2.5.0 overrides.body-parser=2.4.0 \
-        overrides.cross-spawn=7.1.1 overrides.engine.io=6.6.13 overrides.ws=8.23.0 \
+RUN node -e '\
+      const fs = require("node:fs"); \
+      const manifest = require("./package.json"); \
+      const directPins = { multer: "2.5.0", "engine.io": "6.6.13" }; \
+      Object.assign(manifest.dependencies, directPins); \
+      manifest.overrides = { ...manifest.overrides, ...directPins, \
+        "body-parser": "2.4.0", "cross-spawn": "7.1.1", ws: "8.23.0" }; \
+      fs.writeFileSync("package.json", JSON.stringify(manifest, null, 2) + "\n");' \
     && npm install --omit=dev --ignore-scripts --no-audit --no-fund \
     && node -e 'require("node:assert/strict").equal(require("./node_modules/engine.io/package.json").version, "6.6.13")' \
     && rm -rf /root/.npm /usr/local/lib/node_modules/npm \

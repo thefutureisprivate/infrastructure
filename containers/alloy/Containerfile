@@ -20,7 +20,7 @@ RUN set -eu; \
     set -- go.opentelemetry.io/collector/config/configgrpc@v1.71.0 \
         go.opentelemetry.io/collector/config/confighttp@v1.71.0; \
     go get "$@" && go -C collector get "$@" \
-    && make alloy SKIP_CODE_GENERATION=1 RELEASE_BUILD=1 VERSION=v1.22.0 \
+    && GOFLAGS=-mod=mod make alloy SKIP_CODE_GENERATION=1 RELEASE_BUILD=1 VERSION=v1.22.0 \
         GO_TAGS="netgo embedalloyui promtail_journal_enabled"
 
 FROM upstream
