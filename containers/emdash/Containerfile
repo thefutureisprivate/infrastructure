@@ -15,6 +15,11 @@ RUN npm run build
 
 FROM runtime
 ENV NODE_ENV=production
+# The runtime starts Node directly. npm and its bundled tar parser are build tools.
+USER 0:0
+RUN rm -rf /usr/local/lib/node_modules/npm \
+    && rm -f /usr/local/bin/npm /usr/local/bin/npx
+USER 1000:1000
 COPY --from=build --chown=1000:1000 /app/node_modules ./node_modules
 COPY --from=build --chown=1000:1000 /app/dist ./dist
 COPY --from=build --chown=1000:1000 /app/package.json ./

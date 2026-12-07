@@ -149,9 +149,11 @@ jobs:
                 .["io.napiany.build-target"] == $target and
                 .["io.napiany.build-run-number"] == $run and
                 .["io.napiany.build-run-attempt"] == $attempt' >/dev/null
-          export DOCKER_CONFIG="$RUNNER_TEMP/docker-auth"
+          # actions/attest reads $HOME/.docker/config.json, while Skopeo and
+          # Cosign use DOCKER_CONFIG. Give both the same isolated credentials.
+          export DOCKER_CONFIG="$RUNNER_TEMP/registry-home/.docker"
           export REGISTRY_AUTH_FILE="$DOCKER_CONFIG/config.json"
-          mkdir -m 0700 "$DOCKER_CONFIG"
+          install -d -m 0700 "$RUNNER_TEMP/registry-home" "$DOCKER_CONFIG"
           printf '%s' "$GHCR_TOKEN" | skopeo login --authfile "$REGISTRY_AUTH_FILE" \
             --username "$GITHUB_ACTOR" --password-stdin ghcr.io
           unset GHCR_TOKEN
@@ -165,6 +167,8 @@ jobs:
 
       - name: "Attest build provenance for the staged digest"
         uses: "actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6" # v4.2.2
+        env:
+          HOME: "${{ runner.temp }}/registry-home"
         with:
           subject-name: "${{ steps.staged.outputs.image }}"
           subject-digest: "${{ steps.staged.outputs.digest }}"
@@ -173,6 +177,8 @@ jobs:
 
       - name: "Attest the SPDX SBOM for the staged digest"
         uses: "actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6" # v4.2.2
+        env:
+          HOME: "${{ runner.temp }}/registry-home"
         with:
           subject-name: "${{ steps.staged.outputs.image }}"
           subject-digest: "${{ steps.staged.outputs.digest }}"
@@ -234,4 +240,4 @@ jobs:
 
       - name: "Remove the registry credential"
         if: "${{ always() }}"
-        run: 'rm -f -- "$RUNNER_TEMP/docker-auth/config.json"'
+        run: 'rm -f -- "$RUNNER_TEMP/registry-home/.docker/config.json"'
