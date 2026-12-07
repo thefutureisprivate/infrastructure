@@ -3,4 +3,13 @@ USER 0:0
 RUN apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
+RUN <<'PYTHON'
+set -eu
+cat >/tmp/security-requirements.txt <<'REQUIREMENTS'
+nltk==3.10.4 --hash=sha256:769ba5413f265b7d3e87cd163cc28efa01e29eeef8bb6080bc907949d9fcfb51
+oauthlib==4.0.1 --hash=sha256:498a298876e996301950a5b053d12c31628bb7b895db03666430c69ce182eb61
+REQUIREMENTS
+python3 -m pip install --no-cache-dir --no-deps --require-hashes -r /tmp/security-requirements.txt
+rm /tmp/security-requirements.txt
+PYTHON
 USER 1000:1000

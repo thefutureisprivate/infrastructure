@@ -139,6 +139,7 @@ case "$target" in
         ;;
     paperless) probe python3 -c 'import django, ocrmypdf; print(django.get_version())' ;;
     step-ca)
+        probe /usr/local/bin/step-kms-plugin version
         container=$("${sandbox[@]}" run --detach "${policy[@]}" -e STEPPATH=/tmp/step --entrypoint /bin/sh "$image" -ec '
             printf "disposable-smoke-ca\n" > /tmp/ca-password
             step ca init --deployment-type standalone --name smoke --dns localhost --address 127.0.0.1:9000 \

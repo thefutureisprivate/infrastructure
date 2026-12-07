@@ -155,7 +155,7 @@ jobs:
           - {image: "loki", series: "3", version-image: "docker.io/grafana/loki"}
           - {image: "mosquitto", series: "2"}
           - {image: "stalwart", series: "1", version-image: "docker.io/stalwartlabs/stalwart"}
-          - {image: "step-ca", series: "0.30", version-image: "docker.io/smallstep/step-ca"}
+          - {image: "step-ca", series: "0.30"}
           - {image: "temurin", series: "25", version-image: "docker.io/library/eclipse-temurin"}
           - {image: "valkey", series: "9"}
     uses: "./.github/workflows/container-builds.yml"

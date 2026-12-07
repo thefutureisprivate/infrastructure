@@ -7,6 +7,11 @@ RUN apk add --no-cache ca-certificates chromium ffmpeg font-dejavu font-liberati
     && apk upgrade --no-cache
 WORKDIR /app
 COPY --from=upstream /app/ /app/
+RUN npm pkg set dependencies.multer=2.5.0 overrides.multer=2.5.0 overrides.body-parser=2.4.0 \
+        overrides.cross-spawn=7.1.1 overrides.engine.io=6.6.13 overrides.ws=8.23.0 \
+    && npm install --omit=dev --ignore-scripts --no-audit --no-fund \
+    && rm -rf /root/.npm /usr/local/lib/node_modules/npm \
+    && rm -f /usr/local/bin/npm /usr/local/bin/npx
 ENV HOME=/tmp PLAYWRIGHT_BROWSERS_PATH=/usr/local/share/playwright
 # Preserve the upstream replay request filter and use Alpine's browser and encoder.
 RUN replay=node_modules/rrvideo/build/index.js \
@@ -19,4 +24,4 @@ RUN replay=node_modules/rrvideo/build/index.js \
     && ln -s /usr/bin/ffmpeg "$PLAYWRIGHT_BROWSERS_PATH/ffmpeg-$revision/ffmpeg-linux"
 USER 999:999
 EXPOSE 5005
-CMD ["npm", "run", "start:prod"]
+CMD ["/bin/sh", "-ec", "node migrations/clickhouse/initialise_selfhosted.js && NODE_ENV=cloud exec node dist/main"]

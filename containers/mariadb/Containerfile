@@ -1,7 +1,15 @@
+FROM docker.io/library/golang:1.27.4-alpine3.24@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS gosu
+WORKDIR /src
+RUN wget -qO /tmp/gosu.tgz https://codeload.github.com/tianon/gosu/tar.gz/refs/tags/1.20 \
+    && echo '207a2045e890d3ca3326027c5f585733085960b401a49dbc00e3bb628c054cf8  /tmp/gosu.tgz' | sha256sum -c - \
+    && tar -xzf /tmp/gosu.tgz --strip-components=1 \
+    && CGO_ENABLED=0 GOTOOLCHAIN=local go build -mod=readonly -trimpath -ldflags '-s -w' -o /output/gosu .
+
 FROM docker.io/library/mariadb:13.1.2@sha256:396c449ce655b679f6abca2ecbcf7c2dfe1df233b3f22d83f2db17d5fcd1006c
 USER 0:0
 RUN apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/* \
     && test "$(id -u mysql):$(id -g mysql)" = '999:999'
+COPY --from=gosu /output/gosu /usr/local/bin/gosu
 USER 999:999

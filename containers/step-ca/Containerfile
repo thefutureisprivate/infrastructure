@@ -1,9 +1,36 @@
 ARG ALLOCATOR_IMAGE=localhost/infrastructure-hardened-malloc:build
 FROM ${ALLOCATOR_IMAGE} AS allocator
-FROM docker.io/smallstep/step-ca:0.30.2@sha256:a2b17872915c193259b75a5474c398326f41bd199f0842093e52cf4182bc8270 AS upstream
-USER 0:0
-RUN --network=none install -d /output \
-    && install -m 0755 /usr/local/bin/step /usr/local/bin/step-ca /usr/local/bin/step-kms-plugin /output/
+
+FROM docker.io/library/golang:1.27.4-alpine3.24@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS build
+ENV CGO_ENABLED=0 GOTOOLCHAIN=local
+ARG APP_VERSION=0.30.2
+WORKDIR /src
+RUN install -d /output \
+    && while read -r project version checksum; do \
+        wget -qO /tmp/source.tar.gz "https://codeload.github.com/smallstep/$project/tar.gz/refs/tags/v$version" && \
+        echo "$checksum  /tmp/source.tar.gz" | sha256sum -c - && \
+        mkdir "$project" && tar -xzf /tmp/source.tar.gz --strip-components=1 -C "$project" || exit 1; \
+    done <<RELEASES
+certificates ${APP_VERSION} 327391f301b79818f2418302516b4f6b41bdf08e38edc9011cc7f1b351e19452
+cli 0.30.2 0def585a03b9f1dd3e72df33baf38016ba15e198f8532d538a236d65b10bac7f
+step-kms-plugin 0.16.2 06fad77a63f4d8dfbff7598cda17cf4e86cfd6e73cd5fd47a37d5aba42036d8f
+RELEASES
+# These dependencies are linked into the Go executables and survive an APK upgrade.
+RUN set -eu; \
+    set -- github.com/go-jose/go-jose/v3@v3.0.5 github.com/go-jose/go-jose/v4@v4.1.6 golang.org/x/net@v0.62.0 \
+        google.golang.org/grpc@v1.83.2; \
+    for package in certificates cli; do \
+        (cd "/src/$package" && go get "$@" github.com/jackc/pgx/v5@v5.9.0 \
+            github.com/klauspost/compress@v1.20.2); \
+    done; \
+    cd /src/step-kms-plugin && go get "$@"
+RUN cd /src/certificates \
+    && go build -mod=readonly -trimpath -ldflags "-s -w -X main.Version=$APP_VERSION" -o /output/step-ca ./cmd/step-ca \
+    && cd /src/cli \
+    && go build -mod=readonly -trimpath -ldflags '-s -w -X main.Version=0.30.2' -o /output/step ./cmd/step \
+    && cd /src/step-kms-plugin \
+    && go build -mod=readonly -trimpath -ldflags '-s -w -X github.com/smallstep/step-kms-plugin/cmd.Version=0.16.2' \
+        -o /output/step-kms-plugin .
 
 FROM docker.io/library/alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
 RUN apk add --no-cache bash curl jq tzdata \
@@ -11,8 +38,8 @@ RUN apk add --no-cache bash curl jq tzdata \
     && addgroup -S -g 1000 step \
     && adduser -S -D -H -u 1000 -G step -h /home/step step \
     && install -d -m 2755 -o 1000 -g 1000 /home/step
-COPY --from=upstream /output/ /usr/local/bin/
-COPY --from=upstream /entrypoint.sh /entrypoint.sh
+COPY --from=build /output/ /usr/local/bin/
+COPY --from=build /src/certificates/docker/entrypoint.sh /entrypoint.sh
 COPY --from=allocator /output/libhardened_malloc.so /usr/local/lib/
 ENV LD_PRELOAD=/usr/local/lib/libhardened_malloc.so \
     STEP=/home/step STEPPATH=/home/step CONFIGPATH=/home/step/config/ca.json PWDPATH=/home/step/secrets/password
