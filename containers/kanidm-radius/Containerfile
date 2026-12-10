@@ -1,4 +1,4 @@
-FROM docker.io/kanidm/radius:1.12.2@sha256:29846acfc08e1b49c3d7d51d0cc1c164bbf180b4dc9712297f9f34498acc43b7
+FROM docker.io/kanidm/radius:1.12.3@sha256:e1f5bdeea99259aad3d31280cffa4c89b56f85ac8633f5d52dbd239ee6d392e2
 USER 0:0
 RUN zypper --non-interactive update --no-recommends \
     && zypper clean --all

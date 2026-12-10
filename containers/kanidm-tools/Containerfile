@@ -1,4 +1,4 @@
-FROM docker.io/kanidm/tools:1.12.2@sha256:75e07135412999b9517e61dd1c72328369cc1936299b91018b09d4f4066664f3
+FROM docker.io/kanidm/tools:1.12.3@sha256:f910baf277fa46f39f005b1c7bf601929a069054c2e81e7545e78ea59879357d
 USER 0:0
 RUN zypper --non-interactive update --no-recommends \
     && zypper clean --all
