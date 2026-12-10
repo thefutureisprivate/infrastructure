@@ -87,6 +87,8 @@ case "$target" in
     clickhouse)
         probe /usr/bin/clickhouse local --path /tmp/clickhouse --query 'SELECT 42' | grep -Fx 42 ;;
     crowdsec)
+        # Inspect the binary and expand the linkage result inside the sandbox.
+        # shellcheck disable=SC2016
         probe /bin/sh -ec '
             linkage=$(LD_PRELOAD= ldd /usr/local/bin/crowdsec 2>&1 || :)
             case "$linkage" in
@@ -202,6 +204,7 @@ case "$target" in
         # Suspend the JVM on isolated loopback so its mappings can be inspected.
         container=$("${sandbox[@]}" run --detach "${policy[@]}" "$image" java \
             -agentlib:jdwp=transport=dt_socket,server=y,suspend=y,address=127.0.0.1:5005 -version)
+        # shellcheck disable=SC2016
         check=(/bin/sh -ec 'test "$(cat /proc/1/comm)" = java && grep -Fq libhardened_malloc.so /proc/1/maps')
         ;;
     loki)

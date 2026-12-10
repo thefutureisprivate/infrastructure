@@ -7,12 +7,12 @@ RUN apk add --no-cache build-base clang compiler-rt curl linux-headers lld llvm 
     && apk upgrade --no-cache
 ENV CC=clang CXX=clang++ AR=llvm-ar RANLIB=llvm-ranlib
 ARG SOURCE_DATE_EPOCH
-ARG APP_VERSION=9.2.1
+ARG APP_VERSION=9.2.2
 COPY common/check-elf /usr/local/bin/
 
 RUN curl --fail --silent --show-error --location \
         "https://codeload.github.com/valkey-io/valkey/tar.gz/refs/tags/${APP_VERSION}" -o /tmp/source.tar.gz \
-    && echo 'fec5d34ac6f5c7f35cddcaae368734d8a789f1af2f7c29853e790f093d848d71  /tmp/source.tar.gz' | sha256sum -c - \
+    && echo '3f9c5968701a17f16497f77396e2d1ea658c65533a455a0584d7d93fb6c072c8  /tmp/source.tar.gz' | sha256sum -c - \
     && mkdir /src /output \
     && tar -xzf /tmp/source.tar.gz --strip-components=1 -C /src \
     && cflags='-fPIE -fstack-protector-strong -fstack-clash-protection -fcf-protection=full' \
