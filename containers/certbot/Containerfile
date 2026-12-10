@@ -1,4 +1,4 @@
-FROM docker.io/certbot/certbot:v5.10.0@sha256:c5698da859429ccee0fcc299a8000368198222d1f9e789ab6e388b491e8ce06d
+FROM docker.io/certbot/certbot:v5.11.0@sha256:4f127fb6dd85678252f90895a50ff724508d0623f159c8c846fb4203a012b430
 COPY requirements.txt /tmp/nginx-certbot-requirements.txt
 RUN apk upgrade --no-cache \
     && python -m pip install --no-cache-dir --require-hashes --no-deps -r /tmp/nginx-certbot-requirements.txt \
