@@ -57,7 +57,7 @@ updates:
       - "/containers/valkey"
     schedule:
       interval: "cron"
-      cronjob: "17 * * * *"
+      cronjob: "17 5 * * *"
     cooldown:
       default-days: 0 # Override Dependabot's built-in three-day cooldown.
     open-pull-requests-limit: 10
