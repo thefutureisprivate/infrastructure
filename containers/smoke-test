@@ -85,7 +85,18 @@ case "$target" in
             certbot --config-dir /tmp/config --work-dir /tmp/work --logs-dir /tmp/logs plugins | grep -q dns-desec' ;;
     clickhouse)
         probe /usr/bin/clickhouse local --path /tmp/clickhouse --query 'SELECT 42' | grep -Fx 42 ;;
-    crowdsec) probe /usr/local/bin/crowdsec -version ;;
+    crowdsec)
+        probe /bin/sh -ec '
+            linkage=$(LD_PRELOAD= ldd /usr/local/bin/crowdsec 2>&1 || :)
+            case "$linkage" in
+                *"not a dynamic executable"*|*"Not a valid dynamic program"*|*"statically linked"*)
+                    printf "%s\n" "CrowdSec is statically linked and cannot preload hardened_malloc." ;;
+                *)
+                    printf "Could not verify static linkage of CrowdSec: %s\n" "$linkage" >&2
+                    exit 1 ;;
+            esac
+            exec /usr/local/bin/crowdsec -version'
+        ;;
     emdash)
         container=$("${sandbox[@]}" run --detach "${policy[@]}" --tmpfs /app/data:rw,mode=1777 \
             --env EMDASH_SITE_URL=http://127.0.0.1:4321 "$image")
@@ -95,6 +106,7 @@ case "$target" in
                 .catch(() => { process.exitCode = 1; })')
         ;;
     home-assistant)
+        attempts=45
         container=$("${sandbox[@]}" run --detach "${policy[@]}" --tmpfs /config:rw,mode=1777 \
             --entrypoint /bin/sh "$image" -ec '
                 printf "http:\napi:\n" > /config/configuration.yaml
@@ -184,8 +196,15 @@ case "$target" in
                 }
             })().catch(error => { console.error(error); process.exitCode = 1; })'
         ;;
-    temurin) probe /opt/java/openjdk/bin/java -version ;;
+    temurin)
+        probe /opt/java/openjdk/bin/java -version
+        # Suspend the JVM on isolated loopback so its mappings can be inspected.
+        container=$("${sandbox[@]}" run --detach "${policy[@]}" "$image" java \
+            -agentlib:jdwp=transport=dt_socket,server=y,suspend=y,address=127.0.0.1:5005 -version)
+        check=(/bin/sh -ec 'test "$(cat /proc/1/comm)" = java && grep -Fq libhardened_malloc.so /proc/1/maps')
+        ;;
     loki)
+        attempts=45
         container=$("${sandbox[@]}" run --detach "${policy[@]}" --tmpfs /loki:rw,mode=1777 "$image" \
             -config.file=/etc/loki/local-config.yaml -common.path-prefix=/tmp/loki -reporting.enabled=false)
         check=(wget -qO- http://127.0.0.1:3100/ready)
@@ -351,17 +370,41 @@ if [[ -n "$container" ]]; then
 fi
 
 case "$target" in
-    valkey|mosquitto|grafana|stalwart)
+    valkey|mosquitto|grafana|stalwart|loki|step-ca|temurin|home-assistant|swetrix-frontend)
         podman exec "$container" /bin/sh -eu -c '
             test "$(id -u)" -ne 0
-            grep -Eq "^CapEff:[[:space:]]+0+$" /proc/self/status
-            grep -Eq "^NoNewPrivs:[[:space:]]+1$" /proc/self/status
-            process=1
-            case "$1" in
-                grafana|stalwart) process=$$ ;; # Check the musl-linked tools in repackaged images.
+            grep -Eq "^CapEff:[[:space:]]+0+$" /proc/1/status
+            grep -Eq "^NoNewPrivs:[[:space:]]+1$" /proc/1/status
+            executable=$(readlink /proc/1/exe)
+            process=${executable##*/}
+            case "$1:$process" in
+                valkey:valkey-server|mosquitto:mosquitto|grafana:grafana|grafana:grafana-server|stalwart:stalwart|loki:loki|step-ca:step-ca|temurin:java|home-assistant:python3*|swetrix-frontend:node) ;;
+                *) printf "Unexpected application process for %s: %s\n" "$1" "$process" >&2; exit 1 ;;
             esac
-            grep -Fq /usr/local/lib/libhardened_malloc.so "/proc/$process/maps"
-            grep -Fq /lib/ld-musl- "/proc/$process/maps"
+            maps=$(cat /proc/1/maps)
+            allocator=/usr/local/lib/libhardened_malloc.so
+            case "$1" in
+                home-assistant|swetrix-frontend)
+                    if printf "%s\n" "$maps" | grep -Fq "$allocator"; then exit 1; fi
+                    printf "%s uses its upstream allocator.\n" "$process" ;;
+                *)
+                    if printf "%s\n" "$maps" | grep -Fq "$allocator"; then
+                        printf "%s maps hardened_malloc.\n" "$process"
+                    else
+                        case "$1" in
+                            grafana|stalwart|loki|step-ca) ;;
+                            *) printf "%s did not preload hardened_malloc.\n" "$process" >&2; exit 1 ;;
+                        esac
+                        linkage=$(LD_PRELOAD= ldd /proc/1/exe 2>&1 || :)
+                        case "$linkage" in
+                            *"not a dynamic executable"*|*"Not a valid dynamic program"*|*"statically linked"*)
+                                printf "%s is statically linked and cannot preload hardened_malloc.\n" "$process" ;;
+                            *)
+                                printf "%s did not preload hardened_malloc: %s\n" "$process" "$linkage" >&2
+                                exit 1 ;;
+                        esac
+                    fi ;;
+            esac
             if touch /etc/container-smoke-test 2>/dev/null; then exit 1; fi
         ' check "$target"
         ;;

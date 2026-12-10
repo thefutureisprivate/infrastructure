@@ -64,12 +64,16 @@ updates:
     groups:
       node:
         group-by: "dependency-name"
+        update-types: ["minor", "patch"]
         patterns: ["node", "library/node", "docker.io/node", "docker.io/library/node"]
       golang:
         group-by: "dependency-name"
+        update-types: ["patch"]
         patterns: ["golang", "library/golang", "docker.io/golang", "docker.io/library/golang"]
       alpine:
         group-by: "dependency-name"
+        update-types: ["patch"]
         patterns: ["alpine", "library/alpine", "docker.io/library/alpine"]
       kanidm:
+        update-types: ["patch"]
         patterns: ["kanidm/*", "docker.io/kanidm/*"]
