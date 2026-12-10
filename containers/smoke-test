@@ -60,7 +60,7 @@ wait_for_check() {
 }
 
 case "$target" in
-    home-assistant|loki|mosquitto|stalwart|step-ca|swetrix-frontend|temurin|valkey)
+    crowdsec|grafana|home-assistant|loki|mosquitto|stalwart|step-ca|swetrix-frontend|temurin|valkey)
         # The sandbox expands these values inside its own namespace.
         # shellcheck disable=SC2016
         probe /bin/sh -ec '
@@ -72,7 +72,8 @@ case "$target" in
                 home-assistant|swetrix-frontend)
                     if grep -Fq /usr/local/lib/libhardened_malloc.so /proc/$$/maps; then exit 1; fi ;;
                 *)
-                    grep -Fq /usr/local/lib/libhardened_malloc.so /proc/$$/maps ;;
+                    grep -Fq /usr/local/lib/libhardened_malloc.so /proc/$$/maps
+                    grep -Fq /lib/ld-musl- /proc/$$/maps ;;
             esac
             if touch /etc/container-probe 2>/dev/null; then exit 1; fi' sh "$target"
         ;;
@@ -389,6 +390,7 @@ case "$target" in
                     printf "%s uses its upstream allocator.\n" "$process" ;;
                 *)
                     if printf "%s\n" "$maps" | grep -Fq "$allocator"; then
+                        printf "%s\n" "$maps" | grep -Fq /lib/ld-musl-
                         printf "%s maps hardened_malloc.\n" "$process"
                     else
                         case "$1" in
