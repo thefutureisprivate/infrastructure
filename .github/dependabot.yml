@@ -62,7 +62,14 @@ updates:
       default-days: 0 # Override Dependabot's built-in three-day cooldown.
     open-pull-requests-limit: 10
     groups:
+      node:
+        group-by: "dependency-name"
+        patterns: ["node", "library/node", "docker.io/node", "docker.io/library/node"]
+      golang:
+        group-by: "dependency-name"
+        patterns: ["golang", "library/golang", "docker.io/golang", "docker.io/library/golang"]
       alpine:
+        group-by: "dependency-name"
         patterns: ["alpine", "library/alpine", "docker.io/library/alpine"]
       kanidm:
         patterns: ["kanidm/*", "docker.io/kanidm/*"]
