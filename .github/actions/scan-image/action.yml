@@ -1,6 +1,6 @@
 ---
 name: "Scan an OCI image archive"
-description: "Scan image.tar independently with Trivy and Grype and retain both reports"
+description: "Scan image.tar independently with Trivy and Grype, retain both reports, and alert on findings"
 inputs:
   report-name:
     description: "Name for the uploaded vulnerability reports"
@@ -50,3 +50,7 @@ runs:
           grype.json
         retention-days: "30"
         if-no-files-found: "error"
+
+    - name: "Validate both reports and alert on vulnerabilities"
+      shell: "bash"
+      run: "containers/check-vulnerabilities trivy.json grype.json"

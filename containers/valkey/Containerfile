@@ -1,8 +1,8 @@
 ARG ALLOCATOR_IMAGE=localhost/infrastructure-hardened-malloc:build
 FROM ${ALLOCATOR_IMAGE} AS allocator
-FROM docker.io/library/alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc AS alpine
+FROM docker.io/valkey/valkey:9.2.1-alpine@sha256:89a978dab433c98ba6dfcd06cb94a8adb57ccc465306d35e4e03bd3ce5083b66 AS upstream
 
-FROM alpine AS build
+FROM upstream AS build
 RUN apk add --no-cache build-base clang compiler-rt curl linux-headers lld llvm openssl-dev \
     && apk upgrade --no-cache
 ENV CC=clang CXX=clang++ AR=llvm-ar RANLIB=llvm-ranlib
@@ -25,7 +25,7 @@ RUN curl --fail --silent --show-error --location \
     && cp /src/src/valkey-cli /output/ \
     && check-elf executable /output/valkey-server /output/valkey-cli
 
-FROM alpine
+FROM upstream
 RUN apk add --no-cache ca-certificates libssl3 libcrypto3 libgcc \
     && apk upgrade --no-cache
 COPY --from=allocator /output/libhardened_malloc.so /usr/local/lib/

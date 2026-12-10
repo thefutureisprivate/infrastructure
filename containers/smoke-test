@@ -53,12 +53,12 @@ wait_for_check() {
 }
 
 case "$target" in
-    home-assistant|loki|step-ca|swetrix-frontend|temurin)
+    home-assistant|loki|mosquitto|stalwart|step-ca|swetrix-frontend|temurin|valkey)
         # The sandbox expands these values inside its own namespace.
         # shellcheck disable=SC2016
         probe /bin/sh -ec '
             test "$(id -u)" -ne 0
-            case "$(cat /etc/alpine-release)" in 3.25.*) ;; *) exit 1 ;; esac
+            test -s /etc/alpine-release
             grep -Eq "^CapEff:[[:space:]]+0+$" /proc/self/status
             grep -Eq "^NoNewPrivs:[[:space:]]+1$" /proc/self/status
             grep -Fq /usr/local/lib/libhardened_malloc.so /proc/$$/maps
@@ -192,14 +192,11 @@ CONF
         cat >"$work/nginx.conf" <<'CONF'
 load_module /usr/lib/nginx/modules/ndk_http_module.so;
 load_module /usr/lib/nginx/modules/ngx_http_lua_module.so;
-load_module /usr/lib/nginx/modules/ngx_stream_module.so;
-load_module /usr/lib/nginx/modules/ngx_http_request_deadline_module.so;
 pid /tmp/nginx.pid;
 error_log stderr;
 events {}
 http {
     include /etc/nginx/conf.d/crowdsec.conf;
-    request_deadline 2s;
     access_log off;
     client_body_temp_path /tmp/body;
     proxy_temp_path /tmp/proxy;

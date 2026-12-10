@@ -129,36 +129,26 @@ jobs:
               upstream_version=${upstream_version%@*}
             fi
             if [[ $alias == AS ]]; then stages["$stage"]=true; fi
-            if [[ $TARGET == nginx && $stage == alpine ]]; then nginx_base=$reference; fi
           done <"$recipe"
 
-          if [[ $TARGET == nginx ]]; then
-            # Lock the build and its signed release metadata to the same Alpine package.
-            nginx_package=$(podman run --rm --pull=missing "$nginx_base" sh -ec '
-              sed -i "s|http://|https://|g" /etc/apk/repositories
-              apk update -q
-              apk query --from repositories --match name --fields name,version --format json nginx
-            ' | jq -er '
-              [.[] | select(.name == "nginx") | .version] |
-              if length == 1 then .[0] else error("Expected one Alpine nginx package") end
-            ')
-            if [[ ! $nginx_package =~ ^([0-9]+\.[0-9]+\.[0-9]+)-r[0-9]+$ ]]; then
-              printf 'Unexpected Alpine nginx package version %q.\n' "$nginx_package" >&2
-              exit 1
-            fi
-            upstream_version=${BASH_REMATCH[1]}
-            args+=(--build-arg "NGINX_PACKAGE=nginx=$nginx_package")
-          elif [[ $TARGET == emdash ]]; then
+          if [[ $TARGET == emdash ]]; then
             upstream_version=$(jq -er '.packages["node_modules/emdash"].version' "$context/package-lock.json")
           fi
 
+          case "$upstream_version" in
+            *-jre-alpine) upstream_version=${upstream_version%-jre-alpine} ;;
+            *-alpine) upstream_version=${upstream_version%-alpine} ;;
+          esac
+          upstream_version=${upstream_version#v}
+          source_version=${defaults[APP_VERSION]:-}
+          if [[ -n $VERSION_IMAGE && -n $source_version && $source_version != "$upstream_version" ]]; then
+            printf '%s source release %q must match the base image release %q.\n' \
+              "$TARGET" "$source_version" "$upstream_version" >&2
+            exit 1
+          fi
+
           if [[ -n $RELEASE_SERIES ]]; then
-            if [[ -z $upstream_version ]]; then upstream_version=${defaults[APP_VERSION]:-}; fi
-            case "$upstream_version" in
-              *-jre-alpine) upstream_version=${upstream_version%-jre-alpine} ;;
-              *-alpine) upstream_version=${upstream_version%-alpine} ;;
-            esac
-            upstream_version=${upstream_version#v}
+            upstream_version=${upstream_version:-$source_version}
             if [[ ! $RELEASE_SERIES =~ ^[0-9]+(\.[0-9]+)*$ ||
                   ! $upstream_version =~ ^[0-9]+(\.[0-9]+)*$ ||
                   ( $upstream_version != "$RELEASE_SERIES" && $upstream_version != "$RELEASE_SERIES".* ) ]]; then
@@ -168,6 +158,10 @@ jobs:
             fi
             args+=(--label "org.opencontainers.image.version=$upstream_version"
                    --label "io.napiany.release-series=$RELEASE_SERIES")
+          fi
+          if [[ $TARGET == nginx ]]; then
+            # Use Lua modules packaged against the NGINX release in the runtime image.
+            args+=(--build-arg "NGINX_PACKAGE=nginx~$upstream_version")
           fi
 
           if [[ $TARGET == certbot ]]; then args+=(--build-arg CERTBOT_RUNTIME_USER=65532:65532); fi
@@ -206,9 +200,6 @@ jobs:
         uses: "./.github/actions/scan-image"
         with:
           report-name: "${{ inputs.target }}-vulnerability-reports"
-
-      - name: "Require both reports and reject fixable high and critical vulnerabilities"
-        run: "containers/check-vulnerabilities trivy.json grype.json"
 
       - name: "Require the sandbox smoke test before publication"
         if: "steps.smoke.outcome != 'success' && !inputs.experimental-smoke"

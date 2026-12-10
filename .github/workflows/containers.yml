@@ -101,7 +101,7 @@ jobs:
       max-parallel: 8
       matrix:
         include:
-          - {image: "crowdsec"}
+          - {image: "crowdsec", version-image: "docker.io/crowdsecurity/crowdsec"}
           - {image: "home-assistant", experimental-smoke: true}
           - {image: "swetrix-frontend", experimental-smoke: true}
     uses: "./.github/workflows/container-image.yml"
@@ -110,6 +110,7 @@ jobs:
       allocator: true
       allocator-artifact-id: "${{ needs.allocator.outputs.artifact-id }}"
       allocator-sha256: "${{ needs.allocator.outputs.archive-sha256 }}"
+      version-image: "${{ matrix.version-image || '' }}"
       experimental-smoke: "${{ matrix.experimental-smoke == true }}"
 
   release:
@@ -128,12 +129,13 @@ jobs:
       matrix: &release_matrix
         include:
           - {image: "emdash", context: "containers/emdash", series: "1"}
-          - {image: "nginx", series: "1"}
+          - {image: "nginx", series: "1", version-image: "docker.io/library/nginx"}
     uses: "./.github/workflows/container-builds.yml"
     with:
       target: "${{ matrix.image }}"
       context: "${{ matrix.context || 'containers' }}"
       series: "${{ matrix.series }}"
+      version-image: "${{ matrix.version-image || '' }}"
 
   allocator_release:
     name: "Allocator release / ${{ matrix.image }}"
@@ -153,11 +155,11 @@ jobs:
         include:
           - {image: "grafana", series: "13", version-image: "docker.io/grafana/grafana"}
           - {image: "loki", series: "3", version-image: "docker.io/grafana/loki"}
-          - {image: "mosquitto", series: "2"}
+          - {image: "mosquitto", series: "2", version-image: "docker.io/library/eclipse-mosquitto"}
           - {image: "stalwart", series: "1", version-image: "docker.io/stalwartlabs/stalwart"}
-          - {image: "step-ca", series: "0.30"}
+          - {image: "step-ca", series: "0.30", version-image: "docker.io/smallstep/step-ca"}
           - {image: "temurin", series: "25", version-image: "docker.io/library/eclipse-temurin"}
-          - {image: "valkey", series: "9"}
+          - {image: "valkey", series: "9", version-image: "docker.io/valkey/valkey"}
     uses: "./.github/workflows/container-builds.yml"
     with:
       target: "${{ matrix.image }}"
@@ -181,6 +183,7 @@ jobs:
       target: "${{ matrix.image }}"
       context: "${{ matrix.context || 'containers' }}"
       series: "${{ matrix.series }}"
+      version-image: "${{ matrix.version-image || '' }}"
 
   allocator_release_checks:
     name: "Allocator release checks / ${{ matrix.image }}"

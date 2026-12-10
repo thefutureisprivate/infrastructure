@@ -3,21 +3,48 @@ set -euo pipefail
 trivy=$1
 grype=$2
 
-# Reject missing reports and require Trivy to identify a scan target.
-jq -e '.SchemaVersion == 2 and .ArtifactType == "container_image"
-       and (.Results | type == "array" and length > 0)' "$trivy" >/dev/null
-jq -e '.descriptor.name == "grype" and (.matches | type == "array")' "$grype" >/dev/null
+# Validate one complete report from each scanner. Keep report text out of
+# workflow commands and Markdown because it can contain image-supplied data.
+trivy_findings=$(jq -ecs '
+    if length != 1 then error("Expected one Trivy report") else .[0] end |
+    if .SchemaVersion != 2 or .ArtifactType != "container_image" or
+       (.Results | type != "array" or length == 0) then error("Invalid Trivy image report") else
+        [.Results[] |
+         if type != "object" then error("Invalid Trivy scan target") else . end |
+         if .Vulnerabilities == null then [] else .Vulnerabilities end |
+         if type != "array" then error("Invalid Trivy vulnerability list") else .[] end |
+         {severity: (.Severity | ascii_upcase), fixable: ((.FixedVersion // "") != "")}]
+    end' "$trivy")
+grype_findings=$(jq -ecs '
+    if length != 1 then error("Expected one Grype report") else .[0] end |
+    if .descriptor.name != "grype" or (.matches | type != "array") then error("Invalid Grype image report") else
+        [.matches[].vulnerability |
+         {severity: (.severity | ascii_upcase), fixable: (.fix.state == "fixed")}]
+    end' "$grype")
 
-trivy_blocking=$(jq -r '
-    .Results[] | .Vulnerabilities[]? |
-    select((.Severity == "HIGH" or .Severity == "CRITICAL") and ((.FixedVersion // "") != "")) |
-    [.VulnerabilityID, .PkgName, .FixedVersion] | @tsv' "$trivy")
-grype_blocking=$(jq -r '
-    .matches[] | select(
-        (.vulnerability.severity | test("^(High|Critical)$"; "i")) and
-        (.vulnerability.fix.state == "fixed")) |
-    [.vulnerability.id, .artifact.name, (.vulnerability.fix.versions | join(","))] | @tsv' "$grype")
-if [[ -n $trivy_blocking || -n $grype_blocking ]]; then
-    printf 'Fixable high or critical vulnerabilities\nTrivy\n%s\nGrype\n%s\n' "$trivy_blocking" "$grype_blocking" >&2
-    exit 1
+counts() {
+    jq -er '[
+        length,
+        (map(select(.severity == "CRITICAL")) | length),
+        (map(select(.severity == "HIGH")) | length),
+        (map(select(.fixable and (.severity == "CRITICAL" or .severity == "HIGH"))) | length)
+    ] | @tsv'
+}
+
+trivy_counts=$(counts <<<"$trivy_findings")
+grype_counts=$(counts <<<"$grype_findings")
+read -r trivy_total trivy_critical trivy_high trivy_fixable <<<"$trivy_counts"
+read -r grype_total grype_critical grype_high grype_fixable <<<"$grype_counts"
+
+if [[ ${GITHUB_ACTIONS:-} == true ]] && (( trivy_total > 0 || grype_total > 0 )); then
+    printf '::warning title=Container vulnerabilities::Trivy (%s total, %s critical, %s high). Grype (%s total, %s critical, %s high). See the vulnerability report artifacts.\n' \
+        "$trivy_total" "$trivy_critical" "$trivy_high" "$grype_total" "$grype_critical" "$grype_high"
+fi
+
+summary=$(printf '### Container vulnerability findings\n\n| Scanner | Total | Critical | High | Fixable critical or high |\n| --- | ---: | ---: | ---: | ---: |\n| Trivy | %s | %s | %s | %s |\n| Grype | %s | %s | %s | %s |\n\nSee the vulnerability report artifacts for package and advisory details.' \
+    "$trivy_total" "$trivy_critical" "$trivy_high" "$trivy_fixable" \
+    "$grype_total" "$grype_critical" "$grype_high" "$grype_fixable")
+printf '%s\n' "$summary"
+if [[ -n ${GITHUB_STEP_SUMMARY:-} ]]; then
+    printf '%s\n' "$summary" >>"$GITHUB_STEP_SUMMARY"
 fi

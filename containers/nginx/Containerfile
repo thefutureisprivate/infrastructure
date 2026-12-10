@@ -1,32 +1,25 @@
 FROM docker.io/crowdsecurity/openresty:v1.2.5@sha256:1fc232e194574583839d0aebcc29cacd0186f66af0a3c1ac057ae8afcbb04b13 AS bouncer
-FROM docker.io/library/alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc AS alpine
+FROM docker.io/library/alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc AS modules
 
 ARG NGINX_PACKAGE=nginx~1
 RUN sed -i 's|http://|https://|g' /etc/apk/repositories \
-    && apk add --no-cache "$NGINX_PACKAGE" nginx-mod-http-lua nginx-mod-stream lua5.1-cjson \
-    && apk upgrade --no-cache
+    && apk add --no-cache "$NGINX_PACKAGE" nginx-mod-http-lua
 
-FROM alpine AS build
-RUN apk add --no-cache clang lld llvm make patch linux-headers openssl-dev pcre2-dev zlib-dev
-RUN apk add --no-cache gcc
-RUN nginx_version=$(apk list --installed nginx | awk '$1 ~ /^nginx-[0-9]/ {sub(/^nginx-/, "", $1); print $1}') \
-    && test -n "$nginx_version" \
-    && apk update -q \
-    && apk fetch --output /tmp nginx-mod-dev \
-    && apk verify "/tmp/nginx-mod-dev-$nginx_version.apk" \
-    && tar -xzf "/tmp/nginx-mod-dev-$nginx_version.apk" -C /tmp usr/src
-COPY nginx/config nginx/ngx_http_request_deadline_module.c /tmp/request-deadline/
+FROM docker.io/library/nginx:1.30.8-alpine@sha256:8eb04fe3b385090e9aa02961f77398ad09b6bf33ab07f6669a5bb7acce22c0d3 AS runtime
+RUN nginx_version=$(nginx -v 2>&1) \
+    && apk add --no-cache lua5.1-cjson luajit \
+    && apk upgrade --no-cache \
+    && test "$(nginx -v 2>&1)" = "$nginx_version"
+COPY --from=modules /usr/lib/nginx/modules/ndk_http_module.so /usr/lib/nginx/modules/ngx_http_lua_module.so /usr/lib/nginx/modules/
+
+FROM runtime AS build
+RUN apk add --no-cache llvm patch
 COPY common/check-elf /usr/local/bin/
 RUN check-elf executable /usr/sbin/nginx \
-    && cd /tmp/usr/src/nginx-* \
-    && ./configure --with-cc=clang --with-compat --with-threads --with-file-aio \
-        --with-http_ssl_module --with-http_realip_module --with-http_v2_module --with-http_v3_module \
-        --with-cc-opt='-fstack-protector-all' \
-        --with-ld-opt='-fuse-ld=lld -Wl,-z,relro,-z,now,-z,noexecstack' \
-        --add-dynamic-module=/tmp/request-deadline \
-    && make modules \
-    && check-elf module objs/ngx_http_request_deadline_module.so \
-    && cp objs/ngx_http_request_deadline_module.so /tmp/
+    && printf '%s\n' 'load_module /usr/lib/nginx/modules/ndk_http_module.so;' \
+        'load_module /usr/lib/nginx/modules/ngx_http_lua_module.so;' \
+        'events {}' 'stream {}' 'http {}' >/tmp/check-modules.conf \
+    && nginx -t -c /tmp/check-modules.conf
 
 COPY nginx/crowdsec-body.patch nginx/crowdsec-observability.patch nginx/crowdsec-worker-timers.patch /tmp/
 COPY --from=bouncer /usr/local/openresty/lualib/crowdsec.lua /tmp/crowdsec.lua
@@ -45,17 +38,14 @@ RUN cd /tmp \
         -e 's|\$prefix/../lualib/plugins/crowdsec/|/usr/share/lua/5.1/plugins/crowdsec/|' \
         -e 's|crowdsec-openresty-bouncer.conf|crowdsec-bouncer.conf|' crowdsec.conf
 
-FROM alpine
+FROM runtime
 COPY --from=bouncer /usr/local/openresty/lualib/plugins/crowdsec/ /usr/share/lua/5.1/plugins/crowdsec/
 COPY --from=bouncer /usr/local/openresty/lualib/resty/string.lua /usr/share/lua/5.1/resty/
 COPY --from=bouncer /usr/local/openresty/lualib/resty/openssl.lua /usr/share/lua/5.1/resty/
 COPY --from=bouncer /usr/local/openresty/lualib/resty/openssl/ /usr/share/lua/5.1/resty/openssl/
 COPY --from=bouncer /var/lib/crowdsec/lua/templates/ /var/lib/crowdsec/lua/templates/
-COPY --from=build /tmp/ngx_http_request_deadline_module.so /usr/lib/nginx/modules/
 COPY --from=build --chmod=0644 /tmp/crowdsec.lua /usr/share/lua/5.1/
 COPY --from=build --chmod=0644 /tmp/crowdsec.conf /etc/nginx/conf.d/
-RUN mkdir -p /usr/share/nginx/html \
-    && cp /var/lib/nginx/html/* /usr/share/nginx/html/
 COPY --chmod=0644 nginx/nginx.conf /etc/nginx/nginx.conf
 EXPOSE 8080
 USER 101:101

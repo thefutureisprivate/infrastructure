@@ -1,8 +1,8 @@
 ARG ALLOCATOR_IMAGE=localhost/infrastructure-hardened-malloc:build
 FROM ${ALLOCATOR_IMAGE} AS allocator
-FROM docker.io/library/alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc AS alpine
+FROM docker.io/library/eclipse-mosquitto:2.1.4-alpine@sha256:fa12172a051310efe5bcb7a6a11b77bd5faacb82cbacd7742aa758bf024fd8e4 AS upstream
 
-FROM alpine AS build
+FROM upstream AS build
 RUN apk add --no-cache build-base clang compiler-rt curl linux-headers lld llvm openssl-dev \
         cjson-dev cjson-static cmake samurai \
     && apk upgrade --no-cache
@@ -27,7 +27,7 @@ RUN curl --fail --silent --show-error --location \
         /output/usr/bin/mosquitto_sub /output/usr/bin/mosquitto_passwd \
     && check-elf library /output/usr/lib/libmosquitto.so
 
-FROM alpine
+FROM upstream
 RUN apk add --no-cache ca-certificates libssl3 libcrypto3 cjson \
     && apk upgrade --no-cache
 COPY --from=allocator /output/libhardened_malloc.so /usr/local/lib/
@@ -40,3 +40,4 @@ WORKDIR /mosquitto/data
 USER 1883:1883
 EXPOSE 1883
 ENTRYPOINT ["/usr/sbin/mosquitto"]
+CMD []

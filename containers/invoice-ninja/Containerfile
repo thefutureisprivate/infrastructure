@@ -5,13 +5,4 @@ RUN apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/* \
     && setcap -r /usr/local/bin/frankenphp
-# TinyMCE's fixed community release is in the 8.x series. Keep the existing app URL.
-RUN editor=/app/public/tinymce_7.9.3/tinymce \
-    && test -f "$editor/tinymce.min.js" \
-    && curl --fail --silent --show-error --location -o /tmp/editor.tgz \
-        https://registry.npmjs.org/tinymce/-/tinymce-8.9.3.tgz \
-    && echo 'bfc8267bd361dba8d775e77442328f7e26115c7b87da970edf28b6c76a577d11  /tmp/editor.tgz' | sha256sum -c - \
-    && rm -rf "$editor" && mkdir "$editor" \
-    && tar -xzf /tmp/editor.tgz --strip-components=1 -C "$editor" \
-    && rm /tmp/editor.tgz
 USER 999:999

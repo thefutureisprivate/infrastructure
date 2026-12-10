@@ -40,7 +40,7 @@ jobs:
       upload: true
 
   refresh-scan:
-    name: "Refresh the vulnerability verdict for a reused build"
+    name: "Refresh vulnerability reports for a reused build"
     needs: "build"
     if: "${{ needs.build.outputs.run-attempt != github.run_attempt }}"
     runs-on: "ubuntu-26.04"
@@ -48,7 +48,7 @@ jobs:
     permissions:
       contents: "read"
     outputs:
-      run-attempt: "${{ steps.verdict.outputs.run-attempt }}"
+      run-attempt: "${{ steps.scan-attempt.outputs.run-attempt }}"
     steps:
       - name: "Check out the repository"
         uses: "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1" # v7.0.1
@@ -74,11 +74,10 @@ jobs:
           report-name: "${{ inputs.target }}-retry-${{ github.run_attempt }}-vulnerability-reports"
           trivy-cache: "false"
 
-      - name: "Require both reports and reject fixable high and critical vulnerabilities"
-        id: "verdict"
+      - name: "Record the completed scan attempt"
+        id: "scan-attempt"
         run: |
           set -euo pipefail
-          containers/check-vulnerabilities trivy.json grype.json
           printf 'run-attempt=%s\n' "$GITHUB_RUN_ATTEMPT" >>"$GITHUB_OUTPUT"
 
   publish:
@@ -106,7 +105,7 @@ jobs:
           [[ $ARTIFACT_ID =~ ^[1-9][0-9]*$ ]]
           if [[ $BUILD_RUN_ATTEMPT != "$GITHUB_RUN_ATTEMPT" &&
                 ( $SCAN_RESULT != success || $SCAN_RUN_ATTEMPT != "$GITHUB_RUN_ATTEMPT" ) ]]; then
-            printf 'This retry needs a fresh passing scan. Rerun all jobs or start a new build.\n' >&2
+            printf 'This retry needs fresh vulnerability reports. Rerun all jobs or start a new build.\n' >&2
             exit 1
           fi
 

@@ -1,27 +1,13 @@
 ARG ALLOCATOR_IMAGE=localhost/infrastructure-hardened-malloc:build
 FROM ${ALLOCATOR_IMAGE} AS allocator
-FROM docker.io/swetrix/swetrix-fe:v5.5.4@sha256:29edb8211782bf6a4487d09b460861fbf740d12520920b2e608b7d990e2eb4ed AS upstream
-FROM docker.io/library/golang:1.27.4-alpine3.24@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS esbuild
-COPY --from=upstream /app/node_modules/esbuild/package.json /tmp/esbuild.json
-RUN version=$(sed -n 's/^[[:space:]]*"version":[[:space:]]*"\([0-9][0-9.]*\)".*/\1/p' /tmp/esbuild.json) \
-    && test -n "$version" \
-    && CGO_ENABLED=0 GOTOOLCHAIN=local GOBIN=/output go install "github.com/evanw/esbuild/cmd/esbuild@v$version" \
-    && test "$(/output/esbuild --version)" = "$version"
-
-FROM docker.io/library/node:24-alpine3.25@sha256:c20202e30389495313c0525dea9595a486ff2b09dda6bdf40bf95706e2498a54
+FROM docker.io/swetrix/swetrix-fe:v5.5.4@sha256:29edb8211782bf6a4487d09b460861fbf740d12520920b2e608b7d990e2eb4ed
+USER 0:0
 RUN apk upgrade --no-cache
 WORKDIR /app
-COPY --from=upstream /app/ /app/
 COPY swetrix-frontend/fix-oidc-popup.cjs /tmp/fix-oidc-popup.cjs
-RUN npm pkg set dependencies.react-router=8.5.1 overrides.react-router=8.5.1 overrides.body-parser=2.4.0 \
-        dependencies.@react-router/fs-routes=8.5.1 dependencies.@react-router/node=8.5.1 \
-        dependencies.@react-router/serve=8.5.1 \
-    && npm install --omit=dev --ignore-scripts --no-audit --no-fund \
-    && node /tmp/fix-oidc-popup.cjs \
-    && rm -rf /root/.npm /usr/local/lib/node_modules/npm \
+RUN node /tmp/fix-oidc-popup.cjs \
+    && rm -rf /usr/local/lib/node_modules/npm \
     && rm -f /tmp/fix-oidc-popup.cjs /usr/local/bin/npm /usr/local/bin/npx
-COPY --from=esbuild /output/esbuild /app/node_modules/@esbuild/linux-x64/bin/esbuild
-COPY --from=esbuild /output/esbuild /app/node_modules/esbuild/bin/esbuild
 COPY --from=allocator /output/libhardened_malloc.so /usr/local/lib/
 ENV LD_PRELOAD=/usr/local/lib/libhardened_malloc.so \
     NODE_ENV=production __SELFHOSTED=true API_ORIGIN=http://swetrix-api:5005

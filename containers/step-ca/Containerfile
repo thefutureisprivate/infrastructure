@@ -32,14 +32,11 @@ RUN cd /src/certificates \
     && go build -mod=readonly -trimpath -ldflags '-s -w -X github.com/smallstep/step-kms-plugin/cmd.Version=0.16.2' \
         -o /output/step-kms-plugin .
 
-FROM docker.io/library/alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
-RUN apk add --no-cache bash curl jq tzdata \
-    && apk upgrade --no-cache \
-    && addgroup -S -g 1000 step \
-    && adduser -S -D -H -u 1000 -G step -h /home/step step \
+FROM docker.io/smallstep/step-ca:0.30.2@sha256:a2b17872915c193259b75a5474c398326f41bd199f0842093e52cf4182bc8270
+USER 0:0
+RUN apk upgrade --no-cache \
     && install -d -m 2755 -o 1000 -g 1000 /home/step
 COPY --from=build /output/ /usr/local/bin/
-COPY --from=build /src/certificates/docker/entrypoint.sh /entrypoint.sh
 COPY --from=allocator /output/libhardened_malloc.so /usr/local/lib/
 ENV LD_PRELOAD=/usr/local/lib/libhardened_malloc.so \
     STEP=/home/step STEPPATH=/home/step CONFIGPATH=/home/step/config/ca.json PWDPATH=/home/step/secrets/password
