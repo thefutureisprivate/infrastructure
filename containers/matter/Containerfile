@@ -5,7 +5,7 @@ RUN --network=none find /app/node_modules -type f -name '*.node' ! -path '*/linu
     && for package in @serialport/bindings-cpp @stoprocent/bleno @stoprocent/bluetooth-hci-socket @stoprocent/noble usb; do \
         find "/app/node_modules/$package/prebuilds/linux-x64" -name '*.musl.node' | grep -q . || exit 1; \
     done
-FROM docker.io/library/node:24-alpine3.25@sha256:c20202e30389495313c0525dea9595a486ff2b09dda6bdf40bf95706e2498a54 AS node
+FROM docker.io/library/node:26-alpine3.25@sha256:86e5f875d14818ce8131f24a3e8936c20694140045b8f03b645e60534852424e AS node
 FROM docker.io/library/alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
 RUN apk add --no-cache ca-certificates curl eudev-libs iputils-ping libstdc++ libusb tzdata \
     && apk upgrade --no-cache \
