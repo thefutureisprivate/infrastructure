@@ -24,6 +24,13 @@ if [[ ! $user =~ ^[1-9][0-9]*:[1-9][0-9]*$ ]]; then
     printf 'Expected a non-root image UID and GID, found %q\n' "$user" >&2
     exit 1
 fi
+if [[ $target == hardened-malloc ]]; then
+    # The scratch artifact distributes an ELF library and has no process to start.
+    container=$(podman create --pull=never --entrypoint /output/libhardened_malloc.so "$image")
+    podman cp "$container:/output/libhardened_malloc.so" "$work/"
+    [[ $(od -An -tx1 -N4 "$work/libhardened_malloc.so" | tr -d '[:space:]') == 7f454c46 ]]
+    exit
+fi
 # The disposable sandbox uses no host cgroup delegation.
 sandbox=(podman --runtime "$runtime" --runtime-flag=ignore-cgroups
          --runtime-flag=in-sandbox-cgroup=v2 --runtime-flag=network=none)
@@ -61,8 +68,13 @@ case "$target" in
             test -s /etc/alpine-release
             grep -Eq "^CapEff:[[:space:]]+0+$" /proc/self/status
             grep -Eq "^NoNewPrivs:[[:space:]]+1$" /proc/self/status
-            grep -Fq /usr/local/lib/libhardened_malloc.so /proc/$$/maps
-            if touch /etc/container-probe 2>/dev/null; then exit 1; fi'
+            case "$1" in
+                home-assistant|swetrix-frontend)
+                    if grep -Fq /usr/local/lib/libhardened_malloc.so /proc/$$/maps; then exit 1; fi ;;
+                *)
+                    grep -Fq /usr/local/lib/libhardened_malloc.so /proc/$$/maps ;;
+            esac
+            if touch /etc/container-probe 2>/dev/null; then exit 1; fi' sh "$target"
         ;;
 esac
 

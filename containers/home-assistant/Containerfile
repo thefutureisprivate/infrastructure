@@ -1,5 +1,5 @@
-ARG ALLOCATOR_IMAGE=localhost/infrastructure-hardened-malloc:build
-FROM ${ALLOCATOR_IMAGE} AS allocator
+# ARG ALLOCATOR_IMAGE=localhost/infrastructure-hardened-malloc:build
+# FROM ${ALLOCATOR_IMAGE} AS allocator
 FROM ghcr.io/home-assistant/home-assistant:2026.12.1@sha256:fabc5f84d03dec802ed41cf744f6b66440d5b02a93ab5760d30e6b18d0abd630
 USER 0:0
 COPY common/upgrade-alpine /tmp/upgrade-alpine
@@ -26,9 +26,10 @@ rm -rf /usr/local/lib/python3.14/ensurepip
 python3 -m uv --version
 apk del .pyav-build
 PYTHON
-ENV HOME=/config PYTHONMALLOC=malloc PYTHONDONTWRITEBYTECODE=1
+ENV HOME=/config PYTHONDONTWRITEBYTECODE=1
 ENTRYPOINT ["/usr/local/bin/python3", "-m", "homeassistant"]
 CMD ["--config", "/config"]
-COPY --from=allocator /output/libhardened_malloc.so /usr/local/lib/
-ENV LD_PRELOAD=/usr/local/lib/libhardened_malloc.so
+# gVisor rejects MADV_DONTNEED_LOCKED used by hardened_malloc.
+# COPY --from=allocator /output/libhardened_malloc.so /usr/local/lib/
+# ENV PYTHONMALLOC=malloc LD_PRELOAD=/usr/local/lib/libhardened_malloc.so
 USER 1000:1000

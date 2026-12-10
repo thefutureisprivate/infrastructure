@@ -17,9 +17,6 @@ name: "Build and qualify one container image"
         type: "string"
       allocator-sha256:
         type: "string"
-      experimental-smoke:
-        type: "boolean"
-        default: false
       series:
         type: "string"
       version-image:
@@ -167,10 +164,11 @@ jobs:
           if [[ $TARGET == certbot ]]; then args+=(--build-arg CERTBOT_RUNTIME_USER=65532:65532); fi
 
           if [[ $USE_ALLOCATOR == true ]]; then
-            archive="$RUNNER_TEMP/allocator/allocator.tar"
+            archive="$RUNNER_TEMP/allocator/image.tar"
             [[ $ALLOCATOR_SHA256 =~ ^[a-f0-9]{64}$ ]]
             printf '%s  %s\n' "$ALLOCATOR_SHA256" "$archive" | sha256sum --check --strict
             podman load --input "$archive"
+            podman tag localhost/infrastructure-hardened-malloc:test "$ALLOCATOR_IMAGE"
             args+=(--build-arg "ALLOCATOR_IMAGE=$ALLOCATOR_IMAGE")
           fi
           podman build "${args[@]}" "$context"
@@ -200,9 +198,10 @@ jobs:
         uses: "./.github/actions/scan-image"
         with:
           report-name: "${{ inputs.target }}-vulnerability-reports-${{ github.run_attempt }}"
+          allow-empty-trivy: "${{ inputs.target == 'hardened-malloc' }}"
 
       - name: "Require the sandbox smoke test before publication"
-        if: "steps.smoke.outcome != 'success' && !inputs.experimental-smoke"
+        if: "steps.smoke.outcome != 'success'"
         run: 'printf "Sandbox smoke test failed.\n" >&2; exit 1'
 
       - name: "Generate the SPDX software bill of materials with Syft"
@@ -237,20 +236,3 @@ jobs:
             image.spdx.json
           retention-days: 7
           if-no-files-found: "error"
-
-  qualification:
-    name: "Experimental gVisor qualification"
-    needs: "build"
-    if: "${{ always() && !cancelled() && inputs.experimental-smoke && needs.build.outputs.smoke != '' }}"
-    runs-on: "ubuntu-26.04"
-    timeout-minutes: 2
-    permissions: {}
-    continue-on-error: true
-    env:
-      SMOKE_OUTCOME: "${{ needs.build.outputs.smoke }}"
-    steps:
-      - name: "Report the compatibility result"
-        run: |
-          if [[ $SMOKE_OUTCOME == success ]]; then exit 0; fi
-          printf '::warning::Experimental gVisor probe did not pass. See the image build log.\n'
-          exit 1

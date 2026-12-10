@@ -1,5 +1,5 @@
-ARG ALLOCATOR_IMAGE=localhost/infrastructure-hardened-malloc:build
-FROM ${ALLOCATOR_IMAGE} AS allocator
+# ARG ALLOCATOR_IMAGE=localhost/infrastructure-hardened-malloc:build
+# FROM ${ALLOCATOR_IMAGE} AS allocator
 FROM docker.io/swetrix/swetrix-fe:v5.5.4@sha256:29edb8211782bf6a4487d09b460861fbf740d12520920b2e608b7d990e2eb4ed
 USER 0:0
 RUN apk upgrade --no-cache
@@ -8,8 +8,9 @@ COPY swetrix-frontend/fix-oidc-popup.cjs /tmp/fix-oidc-popup.cjs
 RUN node /tmp/fix-oidc-popup.cjs \
     && rm -rf /usr/local/lib/node_modules/npm \
     && rm -f /tmp/fix-oidc-popup.cjs /usr/local/bin/npm /usr/local/bin/npx
-COPY --from=allocator /output/libhardened_malloc.so /usr/local/lib/
-ENV LD_PRELOAD=/usr/local/lib/libhardened_malloc.so \
-    NODE_ENV=production __SELFHOSTED=true API_ORIGIN=http://swetrix-api:5005
+# gVisor rejects MADV_DONTNEED_LOCKED used by hardened_malloc.
+# COPY --from=allocator /output/libhardened_malloc.so /usr/local/lib/
+# ENV LD_PRELOAD=/usr/local/lib/libhardened_malloc.so
+ENV NODE_ENV=production __SELFHOSTED=true API_ORIGIN=http://swetrix-api:5005
 USER 1000:1000
 CMD ["node", "start.cjs"]

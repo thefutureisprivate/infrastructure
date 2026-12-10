@@ -22,12 +22,16 @@ name: "Build and publish one container release"
         required: true
       version-image:
         type: "string"
+      qualified-build:
+        description: "Outputs from the build that already qualified the shared allocator archive"
+        type: "string"
 
 permissions:
   contents: "read"
 
 jobs:
   build:
+    if: "inputs.qualified-build == ''"
     uses: "./.github/workflows/container-image.yml"
     with:
       target: "${{ inputs.target }}"
@@ -42,11 +46,15 @@ jobs:
   refresh-scan:
     name: "Refresh vulnerability reports for a reused build"
     needs: "build"
-    if: "${{ needs.build.outputs.run-attempt != github.run_attempt }}"
+    if: >-
+      ${{ !cancelled() && (inputs.qualified-build != '' || needs.build.result == 'success')
+      && fromJSON(inputs.qualified-build || toJSON(needs.build.outputs)).run-attempt != github.run_attempt }}
     runs-on: "ubuntu-26.04"
     timeout-minutes: 20
     permissions:
       contents: "read"
+    env:
+      QUALIFIED_BUILD: "${{ inputs.qualified-build || toJSON(needs.build.outputs) }}"
     outputs:
       run-attempt: "${{ steps.scan-attempt.outputs.run-attempt }}"
     steps:
@@ -58,11 +66,11 @@ jobs:
       - name: "Download the immutable archive from this image's build"
         uses: "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333" # v8.0.2
         with:
-          artifact-ids: "${{ needs.build.outputs.artifact-id }}"
+          artifact-ids: "${{ fromJSON(env.QUALIFIED_BUILD).artifact-id }}"
 
       - name: "Verify the archive matches the qualified image"
         env:
-          IMAGE_SHA256: "${{ needs.build.outputs.image-sha256 }}"
+          IMAGE_SHA256: "${{ fromJSON(env.QUALIFIED_BUILD).image-sha256 }}"
         run: |
           set -euo pipefail
           [[ $IMAGE_SHA256 =~ ^[a-f0-9]{64}$ ]]
@@ -73,6 +81,7 @@ jobs:
         with:
           report-name: "${{ inputs.target }}-vulnerability-reports-${{ github.run_attempt }}"
           trivy-cache: "false"
+          allow-empty-trivy: "${{ inputs.target == 'hardened-malloc' }}"
 
       - name: "Record the completed scan attempt"
         id: "scan-attempt"
@@ -83,8 +92,9 @@ jobs:
   publish:
     needs: ["build", "refresh-scan"]
     if: >-
-      ${{ !cancelled() && needs.build.result == 'success'
-      && needs.build.outputs.smoke == 'success' && github.event_name != 'pull_request'
+      ${{ !cancelled() && (inputs.qualified-build != '' || needs.build.result == 'success')
+      && fromJSON(inputs.qualified-build || toJSON(needs.build.outputs)).smoke == 'success'
+      && github.event_name != 'pull_request'
       && github.repository == 'thefutureisprivate/infrastructure' && github.ref == 'refs/heads/main' }}
     runs-on: "ubuntu-26.04"
     timeout-minutes: 15
@@ -93,16 +103,21 @@ jobs:
       attestations: "write"
       packages: "write"
       id-token: "write"
+    env:
+      QUALIFIED_BUILD: "${{ inputs.qualified-build || toJSON(needs.build.outputs) }}"
     steps:
       - name: "Require a qualified archive and a current scan"
         env:
-          ARTIFACT_ID: "${{ needs.build.outputs.artifact-id }}"
-          BUILD_RUN_ATTEMPT: "${{ needs.build.outputs.run-attempt }}"
+          ARTIFACT_ID: "${{ fromJSON(env.QUALIFIED_BUILD).artifact-id }}"
+          BUILD_RUN_ATTEMPT: "${{ fromJSON(env.QUALIFIED_BUILD).run-attempt }}"
           SCAN_RUN_ATTEMPT: "${{ needs.refresh-scan.outputs.run-attempt }}"
           SCAN_RESULT: "${{ needs.refresh-scan.result }}"
+          REUSED_ALLOCATOR: "${{ inputs.qualified-build != '' }}"
+          TARGET: "${{ inputs.target }}"
         run: |
           set -euo pipefail
           [[ $ARTIFACT_ID =~ ^[1-9][0-9]*$ ]]
+          [[ $REUSED_ALLOCATOR == false || $TARGET == hardened-malloc ]]
           if [[ $BUILD_RUN_ATTEMPT != "$GITHUB_RUN_ATTEMPT" &&
                 ( $SCAN_RESULT != success || $SCAN_RUN_ATTEMPT != "$GITHUB_RUN_ATTEMPT" ) ]]; then
             printf 'This retry needs fresh vulnerability reports. Rerun all jobs or start a new build.\n' >&2
@@ -112,7 +127,7 @@ jobs:
       - name: "Download the immutable archive from this image's build"
         uses: "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333" # v8.0.2
         with:
-          artifact-ids: "${{ needs.build.outputs.artifact-id }}"
+          artifact-ids: "${{ fromJSON(env.QUALIFIED_BUILD).artifact-id }}"
 
       - name: "Install signed registry tooling"
         run: |
@@ -130,9 +145,9 @@ jobs:
           GHCR_TOKEN: "${{ github.token }}"
           TARGET: "${{ inputs.target }}"
           RELEASE_SERIES: "${{ inputs.series }}"
-          IMAGE_SHA256: "${{ needs.build.outputs.image-sha256 }}"
-          SBOM_SHA256: "${{ needs.build.outputs.sbom-sha256 }}"
-          BUILD_RUN_ATTEMPT: "${{ needs.build.outputs.run-attempt }}"
+          IMAGE_SHA256: "${{ fromJSON(env.QUALIFIED_BUILD).image-sha256 }}"
+          SBOM_SHA256: "${{ fromJSON(env.QUALIFIED_BUILD).sbom-sha256 }}"
+          BUILD_RUN_ATTEMPT: "${{ fromJSON(env.QUALIFIED_BUILD).run-attempt }}"
         run: |
           set -euo pipefail
           [[ $IMAGE_SHA256 =~ ^[a-f0-9]{64}$ && $SBOM_SHA256 =~ ^[a-f0-9]{64}$ ]]
@@ -191,7 +206,7 @@ jobs:
           image: "${{ steps.staged.outputs.image }}"
           digest: "${{ steps.staged.outputs.digest }}"
           RELEASE_SERIES: "${{ inputs.series }}"
-          BUILD_RUN_ATTEMPT: "${{ needs.build.outputs.run-attempt }}"
+          BUILD_RUN_ATTEMPT: "${{ fromJSON(env.QUALIFIED_BUILD).run-attempt }}"
         run: |
           set -euo pipefail
           require_current_release() {

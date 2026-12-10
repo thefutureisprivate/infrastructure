@@ -2,7 +2,8 @@ FROM docker.io/library/alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e31154951
 RUN apk add --no-cache build-base clang git linux-headers lld llvm openssh-keygen \
     && apk upgrade --no-cache
 ENV CC=clang CXX=clang++ AR=llvm-ar RANLIB=llvm-ranlib
-ENV HARDENED_MALLOC_REF=refs/tags/2026120600
+ARG APP_VERSION=2026120600
+ENV HARDENED_MALLOC_REF=refs/tags/${APP_VERSION}
 COPY common/check-elf /usr/local/bin/
 COPY common/grapheneos-allowed-signers /usr/local/share/
 WORKDIR /usr/src/hardened_malloc

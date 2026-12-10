@@ -5,11 +5,17 @@ grype=$2
 
 # Validate one complete report from each scanner. Keep report text out of
 # workflow commands and Markdown because it can contain image-supplied data.
-trivy_findings=$(jq -ecs '
+trivy_findings=$(jq -ecs --argjson allow_empty "${ALLOW_EMPTY_TRIVY:-false}" '
     if length != 1 then error("Expected one Trivy report") else .[0] end |
-    if .SchemaVersion != 2 or .ArtifactType != "container_image" or
-       (.Results | type != "array" or length == 0) then error("Invalid Trivy image report") else
-        [.Results[] |
+    if .SchemaVersion != 2 or .ArtifactType != "container_image" then
+        error("Invalid Trivy image report")
+    elif $allow_empty == true and (.Metadata | type == "object" and .OS == null) and
+         (.ArtifactName | type == "string" and length > 0) and
+         (.Results == null or .Results == []) then
+        []
+    elif (.Results | type != "array" or length == 0) then
+        error("Missing Trivy scan targets")
+    else [.Results[] |
          if type != "object" then error("Invalid Trivy scan target") else . end |
          if .Vulnerabilities == null then [] else .Vulnerabilities end |
          if type != "array" then error("Invalid Trivy vulnerability list") else .[] end |

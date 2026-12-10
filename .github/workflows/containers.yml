@@ -18,9 +18,6 @@ name: "Hardened container builds"
 permissions:
   contents: "read"
 
-env:
-  ALLOCATOR_IMAGE: "localhost/infrastructure-hardened-malloc:build"
-
 concurrency:
   group: "container-builds-${{ github.ref }}"
   cancel-in-progress: false
@@ -32,8 +29,6 @@ jobs:
     timeout-minutes: 5
     outputs:
       allocator: "${{ steps.select.outputs.allocator }}"
-      candidates: "${{ steps.select.outputs.candidates }}"
-      allocator-candidates: "${{ steps.select.outputs.allocator_candidates }}"
       releases: "${{ steps.select.outputs.releases }}"
       allocator-releases: "${{ steps.select.outputs.allocator_releases }}"
     steps:
@@ -49,28 +44,28 @@ jobs:
         env:
           IMAGES: >-
             [
-              {"image":"alloy"},
-              {"image":"certbot","context":"containers/certbot"},
-              {"image":"clickhouse"},
-              {"image":"crowdsec","allocator":true,"version-image":"docker.io/crowdsecurity/crowdsec"},
+              {"image":"alloy","series":"1","version-image":"docker.io/grafana/alloy"},
+              {"image":"certbot","context":"containers/certbot","series":"5","version-image":"docker.io/certbot/certbot"},
+              {"image":"clickhouse","series":"26","version-image":"docker.io/clickhouse/clickhouse-server"},
+              {"image":"crowdsec","allocator":true,"series":"1","version-image":"docker.io/crowdsecurity/crowdsec"},
               {"image":"emdash","context":"containers/emdash","series":"1"},
               {"image":"grafana","allocator":true,"series":"13","version-image":"docker.io/grafana/grafana"},
-              {"image":"home-assistant","allocator":true,"experimental-smoke":true,"inputs":["containers/common/upgrade-alpine"]},
-              {"image":"invoice-ninja"},
-              {"image":"jellyfin"},
-              {"image":"kanidm"},
-              {"image":"kanidm-radius"},
-              {"image":"kanidm-tools"},
+              {"image":"home-assistant","series":"2026.12","version-image":"ghcr.io/home-assistant/home-assistant","inputs":["containers/common/upgrade-alpine"]},
+              {"image":"invoice-ninja","series":"5","version-image":"docker.io/invoiceninja/invoiceninja-octane"},
+              {"image":"jellyfin","series":"12","version-image":"ghcr.io/jellyfin/jellyfin"},
+              {"image":"kanidm","series":"1.12","version-image":"docker.io/kanidm/server"},
+              {"image":"kanidm-radius","series":"1.12","version-image":"docker.io/kanidm/radius"},
+              {"image":"kanidm-tools","series":"1.12","version-image":"docker.io/kanidm/tools"},
               {"image":"loki","allocator":true,"series":"3","version-image":"docker.io/grafana/loki"},
-              {"image":"mariadb"},
-              {"image":"matter"},
+              {"image":"mariadb","series":"13.1","version-image":"docker.io/library/mariadb"},
+              {"image":"matter","series":"1","version-image":"ghcr.io/matter-js/matterjs-server"},
               {"image":"mosquitto","allocator":true,"series":"2","version-image":"docker.io/library/eclipse-mosquitto"},
               {"image":"nginx","series":"1","version-image":"docker.io/library/nginx","inputs":["containers/common/check-elf"]},
-              {"image":"paperless"},
+              {"image":"paperless","series":"3","version-image":"ghcr.io/paperless-ngx/paperless-ngx"},
               {"image":"stalwart","allocator":true,"series":"1","version-image":"docker.io/stalwartlabs/stalwart"},
               {"image":"step-ca","allocator":true,"series":"0.30","version-image":"docker.io/smallstep/step-ca"},
-              {"image":"swetrix-api"},
-              {"image":"swetrix-frontend","allocator":true,"experimental-smoke":true},
+              {"image":"swetrix-api","series":"5","version-image":"docker.io/swetrix/swetrix-api"},
+              {"image":"swetrix-frontend","series":"5","version-image":"docker.io/swetrix/swetrix-fe"},
               {"image":"temurin","allocator":true,"series":"25","version-image":"docker.io/library/eclipse-temurin"},
               {"image":"valkey","allocator":true,"series":"9","version-image":"docker.io/valkey/valkey"}
             ]
@@ -93,93 +88,47 @@ jobs:
             def allocator_changed:
               touched("containers/hardened-malloc/") or changed("containers/common/check-elf") or
               changed("containers/common/grapheneos-allowed-signers");
+            def publisher_changed: changed(".github/workflows/container-builds.yml");
             def affected:
-              shared or touched("containers/" + .image + "/") or
-              (has("series") and changed(".github/workflows/container-builds.yml")) or
+              shared or publisher_changed or touched("containers/" + .image + "/") or
               ((has("context") | not) and context_changed) or
               (.allocator and allocator_changed) or any(.inputs[]?; changed(.));
 
             map(select(affected) | del(.inputs)) as $selected |
             {
-              allocator: (allocator_changed or any($selected[]; .allocator)),
-              candidates: ($selected | map(select((.allocator or has("series")) | not))),
-              allocator_candidates: ($selected | map(select(.allocator and (has("series") | not)))),
-              releases: ($selected | map(select((.allocator | not) and has("series")))),
-              allocator_releases: ($selected | map(select(.allocator and has("series"))))
+              allocator: (shared or publisher_changed or context_changed or allocator_changed or any($selected[]; .allocator)),
+              releases: ($selected | map(select(.allocator | not))),
+              allocator_releases: ($selected | map(select(.allocator)))
             }
           ' <<<"$IMAGES")
           jq -r 'to_entries[] | "\(.key)=\(.value | @json)"' <<<"$plan" >>"$GITHUB_OUTPUT"
 
   allocator:
+    name: "Qualify the shared hardened_malloc artifact"
     needs: "plan"
     if: "needs.plan.outputs.allocator == 'true'"
-    runs-on: "ubuntu-26.04"
-    timeout-minutes: 20
-    outputs:
-      artifact-id: "${{ steps.upload.outputs.artifact-id }}"
-      archive-sha256: "${{ steps.build.outputs.sha256 }}"
-    steps:
-      - name: "Check out the repository"
-        uses: "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1" # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: "Install Podman"
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends podman uidmap slirp4netns
-
-      - name: "Build the shared hardened_malloc image"
-        id: "build"
-        run: |
-          set -euo pipefail
-          [[ $(podman info --format '{{.Host.Security.Rootless}}') == true ]]
-          podman build --pull=always --no-cache --file containers/hardened-malloc/Containerfile \
-            --tag "$ALLOCATOR_IMAGE" containers
-          podman save --format oci-archive --output allocator.tar "$ALLOCATOR_IMAGE"
-          read -r sha256 _ < <(sha256sum allocator.tar)
-          printf 'sha256=%s\n' "$sha256" >>"$GITHUB_OUTPUT"
-
-      - name: "Share the allocator OCI archive with the workload builds"
-        id: "upload"
-        uses: "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9" # v7.0.2
-        with:
-          name: "hardened-malloc-oci-${{ github.run_attempt }}"
-          path: "allocator.tar"
-          retention-days: 7
-          if-no-files-found: "error"
-
-  candidates:
-    name: "Candidate / ${{ matrix.image }}"
-    needs: "plan"
-    if: "needs.plan.outputs.candidates != '[]'"
-    strategy:
-      fail-fast: false
-      max-parallel: 8
-      matrix:
-        include: "${{ fromJSON(needs.plan.outputs.candidates) }}"
     uses: "./.github/workflows/container-image.yml"
     with:
-      target: "${{ matrix.image }}"
-      context: "${{ matrix.context || 'containers' }}"
+      target: "hardened-malloc"
+      series: &allocator_version "2026120600"
+      upload: true
 
-  allocator_candidates:
-    name: "Allocator candidate / ${{ matrix.image }}"
-    needs: ["plan", "allocator"]
-    if: "needs.plan.outputs.allocator-candidates != '[]'"
-    strategy:
-      fail-fast: false
-      max-parallel: 8
-      matrix:
-        include: "${{ fromJSON(needs.plan.outputs.allocator-candidates) }}"
-    uses: "./.github/workflows/container-image.yml"
+  allocator_publish:
+    name: "Release / hardened-malloc"
+    needs: "allocator"
+    if: >-
+      ${{ github.event_name != 'pull_request' && github.repository == 'thefutureisprivate/infrastructure'
+      && github.ref == 'refs/heads/main' }}
+    permissions:
+      contents: "read"
+      attestations: "write"
+      packages: "write"
+      id-token: "write"
+    uses: "./.github/workflows/container-builds.yml"
     with:
-      target: "${{ matrix.image }}"
-      allocator: true
-      allocator-artifact-id: "${{ needs.allocator.outputs.artifact-id }}"
-      allocator-sha256: "${{ needs.allocator.outputs.archive-sha256 }}"
-      version-image: "${{ matrix.version-image || '' }}"
-      experimental-smoke: "${{ matrix.experimental-smoke == true }}"
+      target: "hardened-malloc"
+      series: *allocator_version
+      qualified-build: "${{ toJSON(needs.allocator.outputs) }}"
 
   release:
     name: "Release / ${{ matrix.image }}"
@@ -227,7 +176,7 @@ jobs:
       target: "${{ matrix.image }}"
       allocator: true
       allocator-artifact-id: "${{ needs.allocator.outputs.artifact-id }}"
-      allocator-sha256: "${{ needs.allocator.outputs.archive-sha256 }}"
+      allocator-sha256: "${{ needs.allocator.outputs.image-sha256 }}"
       series: "${{ matrix.series }}"
       version-image: "${{ matrix.version-image || '' }}"
 
@@ -267,13 +216,13 @@ jobs:
       target: "${{ matrix.image }}"
       allocator: true
       allocator-artifact-id: "${{ needs.allocator.outputs.artifact-id }}"
-      allocator-sha256: "${{ needs.allocator.outputs.archive-sha256 }}"
+      allocator-sha256: "${{ needs.allocator.outputs.image-sha256 }}"
       series: "${{ matrix.series }}"
       version-image: "${{ matrix.version-image || '' }}"
 
   code_scanning:
     name: "Import container findings into GitHub Code scanning"
-    needs: ["candidates", "allocator_candidates", "release", "allocator_release"]
+    needs: ["allocator", "allocator_publish", "release", "allocator_release"]
     if: >-
       ${{ !cancelled() && github.event_name != 'pull_request'
       && github.repository == 'thefutureisprivate/infrastructure' && github.ref == 'refs/heads/main' }}
