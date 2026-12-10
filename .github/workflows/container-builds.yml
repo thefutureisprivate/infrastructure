@@ -71,7 +71,7 @@ jobs:
       - name: "Scan the image with Trivy and Grype"
         uses: "./.github/actions/scan-image"
         with:
-          report-name: "${{ inputs.target }}-retry-${{ github.run_attempt }}-vulnerability-reports"
+          report-name: "${{ inputs.target }}-vulnerability-reports-${{ github.run_attempt }}"
           trivy-cache: "false"
 
       - name: "Record the completed scan attempt"

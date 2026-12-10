@@ -18,6 +18,7 @@ runs:
         tar -xf image.tar -C image-oci
 
     - name: "Scan the OCI layout with Trivy"
+      id: "trivy"
       uses: "aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25" # v0.36.0
       with:
         scan-type: "image"
@@ -29,16 +30,26 @@ runs:
         output: "trivy.json"
         exit-code: "0"
 
-    - name: "Scan the OCI archive with Grype"
+    - name: "Convert the Trivy report to SARIF"
+      if: "${{ !cancelled() && steps.trivy.outcome == 'success' }}"
+      shell: "bash"
+      run: "trivy convert --format sarif --output trivy.sarif trivy.json"
+
+    - name: "Install Grype"
+      id: "grype"
       if: "${{ !cancelled() }}"
-      uses: "anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6" # v7.4.3
+      uses: "anchore/scan-action/download-grype@11983a512817154c80a9db660c1a184be7513ed6" # v7.4.3
       with:
-        image: "oci-archive:image.tar"
         grype-version: "v0.122.1"
-        output-format: "json"
-        output-file: "grype.json"
-        fail-build: false
         cache-db: false
+
+    - name: "Scan the OCI archive with Grype"
+      if: "${{ !cancelled() && steps.grype.outcome == 'success' }}"
+      shell: "bash"
+      env:
+        GRYPE: "${{ steps.grype.outputs.cmd }}"
+        GRYPE_CHECK_FOR_APP_UPDATE: "false"
+      run: '"$GRYPE" oci-archive:image.tar --output json=grype.json --output sarif=grype.sarif'
 
     - name: "Retain vulnerability reports"
       if: "${{ !cancelled() }}"
@@ -48,6 +59,8 @@ runs:
         path: |
           trivy.json
           grype.json
+          trivy.sarif
+          grype.sarif
         retention-days: "30"
         if-no-files-found: "error"
 

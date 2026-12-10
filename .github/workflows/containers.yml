@@ -270,3 +270,96 @@ jobs:
       allocator-sha256: "${{ needs.allocator.outputs.archive-sha256 }}"
       series: "${{ matrix.series }}"
       version-image: "${{ matrix.version-image || '' }}"
+
+  code_scanning:
+    name: "Import container findings into GitHub Code scanning"
+    needs: ["candidates", "allocator_candidates", "release", "allocator_release"]
+    if: >-
+      ${{ !cancelled() && github.event_name != 'pull_request'
+      && github.repository == 'thefutureisprivate/infrastructure' && github.ref == 'refs/heads/main' }}
+    runs-on: "ubuntu-26.04"
+    timeout-minutes: 10
+    permissions:
+      security-events: "write"
+    steps:
+      - name: "Download the vulnerability reports from this run"
+        uses: "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333" # v8.0.2
+        with:
+          pattern: "*-vulnerability-reports-*"
+          path: "${{ runner.temp }}/container-scan-reports"
+
+      - name: "Upload and confirm the Trivy and Grype analyses"
+        env:
+          GH_TOKEN: "${{ github.token }}"
+          REPORTS: "${{ runner.temp }}/container-scan-reports"
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          declare -A latest=() attempts=() pending=()
+          status=0
+          endpoint="repos/$GITHUB_REPOSITORY/code-scanning/sarifs"
+          for directory in "$REPORTS"/*; do
+            [[ ${directory##*/} =~ ^([a-z0-9][a-z0-9-]*)-vulnerability-reports-([1-9][0-9]*)$ ]] || exit 1
+            target=${BASH_REMATCH[1]} attempt=${BASH_REMATCH[2]}
+            if (( attempt > ${attempts[$target]:-0} )); then
+              latest[$target]=$directory
+              attempts[$target]=$attempt
+            fi
+          done
+          if (( ${#latest[@]} == 0 )); then
+            printf '::error::No container vulnerability reports are available for this run.\n'
+            exit 1
+          fi
+
+          payload=$(mktemp)
+          trap 'rm -f -- "$payload"' EXIT
+          for target in "${!latest[@]}"; do
+            for scanner in trivy grype; do
+              category="container-images/$target/$scanner/"
+              report="${latest[$target]}/$scanner.sarif"
+              if ! jq -ces --arg category "$category" '
+                if length != 1 then error("Expected one SARIF document") else .[0] end |
+                if .version == "2.1.0" and (.runs | type == "array" and length == 1) then
+                  .runs[0].automationDetails.id = $category | .runs[0].results //= []
+                else error("Expected one SARIF 2.1.0 run") end
+              ' "$report" | gzip -n | base64 -w0 |
+                jq -Rnc --arg sha "$GITHUB_SHA" --arg ref "$GITHUB_REF" --arg tool "${scanner^}" '
+                  {commit_sha:$sha, ref:$ref, sarif:input, tool_name:$tool, validate:true}
+                ' >"$payload"; then
+                printf '::error::Missing or invalid SARIF for %s (%s).\n' "$target" "$scanner"
+                status=1
+                continue
+              fi
+              if receipt=$(gh api --method POST "$endpoint" --input "$payload" --jq .id) &&
+                [[ $receipt =~ ^[a-zA-Z0-9-]+$ ]]; then
+                pending[$receipt]=$category
+              else
+                printf '::error::SARIF upload failed for %s (%s).\n' "$target" "$scanner"
+                status=1
+              fi
+            done
+          done
+
+          for check in {1..36}; do
+            (( ${#pending[@]} > 0 )) || break
+            for receipt in "${!pending[@]}"; do
+              case "$(gh api "$endpoint/$receipt" --jq .processing_status)" in
+                complete)
+                  printf 'Imported %s (%s).\n' "${pending[$receipt]}" "$receipt"
+                  unset 'pending[$receipt]'
+                  ;;
+                failed)
+                  printf '::error::GitHub rejected %s (%s).\n' "${pending[$receipt]}" "$receipt"
+                  gh api "$endpoint/$receipt" --jq '.errors // []' || true
+                  unset 'pending[$receipt]'
+                  status=1
+                  ;;
+              esac
+            done
+            if (( ${#pending[@]} > 0 )); then sleep 5; fi
+          done
+          if (( ${#pending[@]} > 0 )); then
+            printf '::error::GitHub did not finish processing %s SARIF uploads.\n' "${#pending[@]}"
+            status=1
+          fi
+          exit "$status"

@@ -199,7 +199,7 @@ jobs:
       - name: "Scan the image with Trivy and Grype"
         uses: "./.github/actions/scan-image"
         with:
-          report-name: "${{ inputs.target }}-vulnerability-reports"
+          report-name: "${{ inputs.target }}-vulnerability-reports-${{ github.run_attempt }}"
 
       - name: "Require the sandbox smoke test before publication"
         if: "steps.smoke.outcome != 'success' && !inputs.experimental-smoke"
