@@ -3,22 +3,37 @@ FROM ${ALLOCATOR_IMAGE} AS allocator
 FROM docker.io/valkey/valkey:9.2.2-alpine@sha256:ae04a5023e8dcdcf6aee74542ca38e1e55769bad888e7b2fb99c232b6a63b21a AS upstream
 
 FROM upstream AS build
-RUN apk add --no-cache build-base clang compiler-rt curl linux-headers lld llvm openssl-dev \
+RUN apk add --no-cache build-base clang compiler-rt curl git gnupg linux-headers lld llvm openssl-dev \
     && apk upgrade --no-cache
 ENV CC=clang CXX=clang++ AR=llvm-ar RANLIB=llvm-ranlib
 ARG SOURCE_DATE_EPOCH
 ARG UPSTREAM_VERSION
 COPY common/check-elf /usr/local/bin/
 
-# The image supplies the source version. Keep the archive checksum pinned separately.
-RUN printf '%s\n' "$VALKEY_VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' \
-    && test "${UPSTREAM_VERSION:-$VALKEY_VERSION}" = "$VALKEY_VERSION" \
-    && curl --fail --silent --show-error --location \
-        "https://codeload.github.com/valkey-io/valkey/tar.gz/refs/tags/${VALKEY_VERSION}" -o /tmp/source.tar.gz \
-    && echo '3f9c5968701a17f16497f77396e2d1ea658c65533a455a0584d7d93fb6c072c8  /tmp/source.tar.gz' | sha256sum -c - \
-    && mkdir /src /output \
-    && tar -xzf /tmp/source.tar.gz --strip-components=1 -C /src \
-    && cflags='-fPIE -fstack-protector-strong -fstack-clash-protection -fcf-protection=full' \
+# Valkey publishes lightweight tags on GitHub-signed release commits.
+RUN set -eu; \
+    printf '%s\n' "$VALKEY_VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; \
+    test "${UPSTREAM_VERSION:-$VALKEY_VERSION}" = "$VALKEY_VERSION"; \
+    work=$(mktemp -d); \
+    trap 'rm -rf -- "$work"' EXIT; \
+    export GNUPGHOME="$work/gnupg"; \
+    mkdir -m 0700 "$GNUPGHOME"; \
+    curl -fsSL --proto '=https' --proto-redir '=https' --retry 2 https://github.com/web-flow.gpg -o "$work/web-flow.gpg"; \
+    gpg --batch --import "$work/web-flow.gpg"; \
+    git init --quiet "$work/source"; \
+    git -C "$work/source" -c transfer.fsckObjects=true fetch --quiet --no-tags --depth=1 \
+        https://github.com/valkey-io/valkey.git "refs/tags/$VALKEY_VERSION"; \
+    release=$(git -C "$work/source" rev-parse 'FETCH_HEAD^{commit}'); \
+    git -C "$work/source" verify-commit --raw "$release" 2> "$work/signature" || { cat "$work/signature" >&2; exit 1; }; \
+    grep -q '^\[GNUPG:\] VALIDSIG 968479A1AFF927E37D1A566BB5690EEEBB952194 ' "$work/signature"; \
+    test "$(git -C "$work/source" show -s --format=%ae "$release")" = '284117741+valkeyrie-ops[bot]@users.noreply.github.com'; \
+    git -C "$work/source" archive "$release" > "$work/source.tar"; \
+    mkdir /src /output; \
+    tar -xf "$work/source.tar" -C /src; \
+    grep -qxF "#define VALKEY_VERSION \"$VALKEY_VERSION\"" /src/src/version.h; \
+    printf 'Verified Valkey %s release commit %s\n' "$VALKEY_VERSION" "$release"
+
+RUN --network=none cflags='-fPIE -fstack-protector-strong -fstack-clash-protection -fcf-protection=full' \
     && ldflags='-fuse-ld=lld -pie -Wl,-z,relro,-z,now,-z,noexecstack' \
     && make -C /src/src -j4 MALLOC=libc BUILD_TLS=yes CFLAGS="$cflags" LDFLAGS="$ldflags" valkey-server \
     && cp /src/src/valkey-server /output/ \

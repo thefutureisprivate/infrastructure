@@ -1,8 +1,11 @@
 **
 !common/
 !common/check-elf
+!common/fetch-go-release
 !common/grapheneos-allowed-signers
 !common/upgrade-alpine
+!hardened-malloc/
+!hardened-malloc/select-release
 !nginx/
 !nginx/config
 !nginx/ngx_http_request_deadline_module.c

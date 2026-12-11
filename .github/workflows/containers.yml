@@ -110,7 +110,6 @@ jobs:
     uses: "./.github/workflows/container-image.yml"
     with:
       target: "hardened-malloc"
-      series: &allocator_version "2026120600"
       upload: true
 
   allocator_publish:
@@ -127,7 +126,7 @@ jobs:
     uses: "./.github/workflows/container-builds.yml"
     with:
       target: "hardened-malloc"
-      series: *allocator_version
+      series: "${{ needs.allocator.outputs.release-series }}"
       qualified-build: "${{ toJSON(needs.allocator.outputs) }}"
 
   release:

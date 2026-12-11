@@ -30,6 +30,8 @@ name: "Build and qualify one container image"
         value: "${{ jobs.build.outputs.artifact-id }}"
       image-sha256:
         value: "${{ jobs.build.outputs.image-sha256 }}"
+      release-series:
+        value: "${{ jobs.build.outputs.release-series }}"
       sbom-sha256:
         value: "${{ jobs.build.outputs.sbom-sha256 }}"
       run-attempt:
@@ -50,6 +52,7 @@ jobs:
     outputs:
       artifact-id: "${{ steps.upload.outputs.artifact-id }}"
       image-sha256: "${{ steps.image-hash.outputs.sha256 }}"
+      release-series: "${{ steps.build-image.outputs.release-series }}"
       sbom-sha256: "${{ steps.sbom-hash.outputs.sha256 }}"
       smoke: "${{ steps.smoke.outcome }}"
       run-attempt: "${{ github.run_attempt }}"
@@ -84,6 +87,7 @@ jobs:
           path: "${{ runner.temp }}/allocator"
 
       - name: "Build and archive with rootless Podman"
+        id: "build-image"
         env:
           ALLOCATOR_SHA256: "${{ inputs.allocator-sha256 }}"
           USE_ALLOCATOR: "${{ inputs.allocator }}"
@@ -134,21 +138,20 @@ jobs:
           if [[ $TARGET == emdash ]]; then
             upstream_version=$(jq -er '.packages["node_modules/emdash"].version' "$context/package-lock.json")
           fi
+          if [[ $TARGET == hardened-malloc ]]; then
+            release=$(sh containers/hardened-malloc/select-release)
+            read -r tag_object upstream_version <<<"$release"
+            RELEASE_SERIES=$upstream_version
+            args+=(--build-arg "HARDENED_MALLOC_VERSION=$upstream_version"
+                   --build-arg "HARDENED_MALLOC_TAG_OBJECT=$tag_object")
+          fi
 
           case "$upstream_version" in
             *-jre-alpine) upstream_version=${upstream_version%-jre-alpine} ;;
             *-alpine) upstream_version=${upstream_version%-alpine} ;;
           esac
           upstream_version=${upstream_version#v}
-          source_version=${defaults[APP_VERSION]:-}
-          if [[ -n $VERSION_IMAGE && -n $source_version && $source_version != "$upstream_version" ]]; then
-            printf '%s source release %q must match the base image release %q.\n' \
-              "$TARGET" "$source_version" "$upstream_version" >&2
-            exit 1
-          fi
-
           if [[ -n $RELEASE_SERIES ]]; then
-            upstream_version=${upstream_version:-$source_version}
             if [[ ! $RELEASE_SERIES =~ ^[0-9]+(\.[0-9]+)*$ ||
                   ! $upstream_version =~ ^[0-9]+(\.[0-9]+)*$ ||
                   ( $upstream_version != "$RELEASE_SERIES" && $upstream_version != "$RELEASE_SERIES".* ) ]]; then
@@ -185,6 +188,7 @@ jobs:
             exit 1
           fi
           podman save --format oci-archive --output image.tar "$CANDIDATE"
+          printf 'release-series=%s\n' "$RELEASE_SERIES" >>"$GITHUB_OUTPUT"
 
       - name: "Hash the archive before qualification"
         id: "image-hash"
