@@ -64,14 +64,17 @@ jobs:
       - name: "Install signed Podman and gVisor packages"
         run: |
           set -euo pipefail
+          sources="$RUNNER_TEMP/package-sources"
+          install -D -m 0644 /etc/apt/sources.list.d/ubuntu.sources "$sources/ubuntu.sources"
           curl --fail --silent --show-error https://gvisor.dev/archive.key -o gvisor.key
           echo '757d2ebdf00cdc5661f88443e2bea848d3e2ded0780cbcd2d811be05e0c1d5dd  gvisor.key' | sha256sum -c -
           sudo gpg --dearmor -o /usr/share/keyrings/gvisor-ci.gpg gvisor.key
           printf '%s %s\n' 'deb [signed-by=/usr/share/keyrings/gvisor-ci.gpg]' \
             'https://storage.googleapis.com/gvisor/releases release main' \
-            | sudo tee /etc/apt/sources.list.d/gvisor-ci.list >/dev/null
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends podman runsc uidmap slirp4netns
+            > "$sources/gvisor-ci.list"
+          apt_sources=(-o Dir::Etc::sourcelist=- -o "Dir::Etc::sourceparts=$sources" -o Acquire::Retries=3)
+          sudo apt-get "${apt_sources[@]}" update
+          sudo apt-get "${apt_sources[@]}" install -y --no-install-recommends podman runsc uidmap slirp4netns
 
       - name: "Download the shared allocator OCI archive"
         if: "inputs.allocator"
@@ -160,6 +163,10 @@ jobs:
             # Use Lua modules packaged against the NGINX release in the runtime image.
             args+=(--build-arg "NGINX_PACKAGE=nginx~$upstream_version")
           fi
+          case "$TARGET" in
+            crowdsec|jellyfin|mosquitto|step-ca|valkey)
+              args+=(--build-arg "UPSTREAM_VERSION=$upstream_version") ;;
+          esac
 
           if [[ $TARGET == certbot ]]; then args+=(--build-arg CERTBOT_RUNTIME_USER=65532:65532); fi
 
@@ -222,6 +229,22 @@ jobs:
         run: |
           set -euo pipefail
           printf '%s  image.tar\n' "$IMAGE_SHA256" | sha256sum --check --strict
+          limit=16777216
+          if (( $(wc -c < image.spdx.json) > limit )); then
+            # Keep the complete report in the build artifact. The attestation
+            # retains every package and the relationships between packages.
+            mv image.spdx.json image.full.spdx.json
+            jq -ce '
+              (reduce .files[]? as $file ({}; .[$file.SPDXID] = true)) as $files |
+              del(.files) |
+              .packages |= map(del(.hasFiles, .packageVerificationCode, .licenseInfoFromFiles) | .filesAnalyzed = false) |
+              .relationships |= map(select(($files[.spdxElementId] or $files[.relatedSpdxElement]) | not))
+            ' image.full.spdx.json > image.spdx.json
+            if (( $(wc -c < image.spdx.json) > limit )); then
+              printf 'The package-only SPDX SBOM exceeds the GitHub attestation size limit.\n' >&2
+              exit 1
+            fi
+          fi
           read -r sha256 _ < <(sha256sum image.spdx.json)
           printf 'sha256=%s\n' "$sha256" >>"$GITHUB_OUTPUT"
 
@@ -234,5 +257,6 @@ jobs:
           path: |
             image.tar
             image.spdx.json
+            image.full.spdx.json
           retention-days: 7
           if-no-files-found: "error"

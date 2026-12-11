@@ -7,12 +7,16 @@ RUN apk add --no-cache build-base clang compiler-rt curl linux-headers lld llvm 
         cjson-dev cjson-static cmake samurai \
     && apk upgrade --no-cache
 ENV CC=clang CXX=clang++ AR=llvm-ar RANLIB=llvm-ranlib
-ARG APP_VERSION=2.1.4
+ARG UPSTREAM_VERSION
 COPY common/check-elf /usr/local/bin/
 
-RUN curl --fail --silent --show-error --location \
-        "https://mosquitto.org/files/source/mosquitto-${APP_VERSION}.tar.gz" -o /tmp/source.tar.gz \
-    && echo '310a8b7a69a8bd2fee1ff4d58302203b3b5765cc1aa1948dd423cb367ee66314ab683b92cfde67454bc66fd193ba2bc8875136218f63b130ecf6790f4f20bed3  /tmp/source.tar.gz' | sha512sum -c - \
+# The digest-pinned upstream image supplies the source version and archive checksum.
+RUN printf '%s\n' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' \
+    && test "${UPSTREAM_VERSION:-$VERSION}" = "$VERSION" \
+    && printf '%s\n' "$DOWNLOAD_SHA256" | grep -Eq '^[a-f0-9]{64}$' \
+    && curl --fail --silent --show-error --location \
+        "https://mosquitto.org/files/source/mosquitto-${VERSION}.tar.gz" -o /tmp/source.tar.gz \
+    && printf '%s  /tmp/source.tar.gz\n' "$DOWNLOAD_SHA256" | sha256sum -c - \
     && mkdir /src \
     && tar -xzf /tmp/source.tar.gz --strip-components=1 -C /src \
     && cmake -S /src -B /build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr \

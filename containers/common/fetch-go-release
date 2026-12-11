@@ -1,0 +1,27 @@
+#!/bin/sh
+set -eu
+
+binary=$1
+module=$2
+destination=$3
+build_info=$(go version -m "$binary")
+version=$(printf '%s\n' "$build_info" | awk -v module="$module" '
+    $1 == "mod" && $2 == module { sub(/[+]dirty$/, "", $3); print $3 }
+')
+revision=$(printf '%s\n' "$build_info" | awk -F= '/^[[:space:]]+build[[:space:]]+vcs[.]revision=/ { print $2 }')
+if ! printf '%s\n' "$version" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' ||
+   ! printf '%s\n' "$revision" | grep -Eq '^[0-9a-f]{40}$'; then
+    printf 'Missing verified source coordinates for %s in %s\n' "$module" "$binary" >&2
+    exit 1
+fi
+
+git init --quiet "$destination"
+git -C "$destination" -c transfer.fsckObjects=true fetch --quiet --no-tags --depth=1 \
+    "https://$module.git" "refs/tags/$version"
+if [ "$(git -C "$destination" rev-parse 'FETCH_HEAD^{commit}')" != "$revision" ]; then
+    printf '%s %s no longer resolves to the commit in the pinned upstream binary\n' "$module" "$version" >&2
+    exit 1
+fi
+git -C "$destination" checkout --quiet --detach "$revision"
+rm -rf -- "$destination/.git"
+printf '%s\n' "$version"

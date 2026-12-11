@@ -1,5 +1,6 @@
 ARG ALLOCATOR_IMAGE=localhost/infrastructure-hardened-malloc:build
 FROM ${ALLOCATOR_IMAGE} AS allocator
+FROM docker.io/crowdsecurity/crowdsec:v1.8.3@sha256:37c8e8120838a18e1e27e1cd175764018143121972f3934ae801129fcc3c3c42 AS upstream
 FROM docker.io/library/golang:1.27.5-alpine3.24@sha256:b06f2e2c1335c73a9a528db388690cf5190e2d93d1352bfe962ddd2cfc21b968 AS build
 ENV GOTOOLCHAIN=local CGO_ENABLED=1
 WORKDIR /src/crowdsec
@@ -9,18 +10,19 @@ RUN apk add --no-cache git g++ gcc libc-dev make bash gettext binutils-gold core
     && mkdir /tmp/re2 \
     && tar -xzf /tmp/re2.tgz --strip-components=1 -C /tmp/re2 \
     && make -C /tmp/re2 -j2 install
-ARG APP_VERSION=1.8.3
-RUN wget -qO /tmp/crowdsec.tgz "https://codeload.github.com/crowdsecurity/crowdsec/tar.gz/refs/tags/v$APP_VERSION" \
-    && echo '170f2d3e126c17a1eb357bd72443d8d8dd1f1969d0aabbf791b0f92b3d932187  /tmp/crowdsec.tgz' | sha256sum -c - \
-    && tar -xzf /tmp/crowdsec.tgz --strip-components=1 \
+COPY common/fetch-go-release /tmp/fetch-go-release
+COPY --from=upstream /usr/local/bin/crowdsec /tmp/upstream-crowdsec
+ARG UPSTREAM_VERSION
+RUN version=$(sh /tmp/fetch-go-release /tmp/upstream-crowdsec github.com/crowdsecurity/crowdsec /src/crowdsec) \
+    && test "${UPSTREAM_VERSION:-${version#v}}" = "${version#v}" \
     && go get github.com/klauspost/compress@v1.20.2 \
-    && make -j2 build DOCKER_BUILD=1 BUILD_STATIC=1 BUILD_VERSION="v$APP_VERSION" CGO_CFLAGS="-D_LARGEFILE64_SOURCE" \
+    && make -j2 build DOCKER_BUILD=1 BUILD_STATIC=1 BUILD_VERSION="$version" CGO_CFLAGS="-D_LARGEFILE64_SOURCE" \
     && install -d /output/bin /output/plugins \
     && install -m 0755 cmd/crowdsec/crowdsec cmd/crowdsec-cli/cscli /output/bin/ \
     && for plugin in cmd/notification-*; do install -m 0755 "$plugin/${plugin##*/}" /output/plugins/ || exit; done
 RUN CGO_ENABLED=0 GOBIN=/output/bin go install github.com/mikefarah/yq/v4@v4.54.3
 
-FROM docker.io/crowdsecurity/crowdsec:v1.8.3@sha256:37c8e8120838a18e1e27e1cd175764018143121972f3934ae801129fcc3c3c42
+FROM upstream
 USER 0:0
 RUN apk upgrade --no-cache
 COPY --from=build /output/bin/ /usr/local/bin/

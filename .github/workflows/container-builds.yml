@@ -131,8 +131,11 @@ jobs:
 
       - name: "Install signed registry tooling"
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends skopeo
+          set -euo pipefail
+          apt_sources=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources
+                       -o Dir::Etc::sourceparts=- -o Acquire::Retries=3)
+          sudo apt-get "${apt_sources[@]}" update
+          sudo apt-get "${apt_sources[@]}" install -y --no-install-recommends skopeo
 
       - name: "Install Cosign"
         uses: "sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab" # v4.1.4
@@ -247,8 +250,15 @@ jobs:
           require_current_release
           identity="https://github.com/$GITHUB_REPOSITORY/.github/workflows/container-builds.yml"
           cosign sign --yes "$image@$digest"
-          cosign verify --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-            --certificate-identity "$identity@refs/heads/main" "$image@$digest" >/dev/null
+          # A just-pushed signature can take a few seconds to appear in GHCR.
+          for attempt in 1 2 3 4; do
+            if cosign verify --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+              --certificate-identity "$identity@refs/heads/main" "$image@$digest" >/dev/null; then
+              break
+            fi
+            (( attempt < 4 )) || exit 1
+            sleep 5
+          done
           require_current_release
           skopeo copy --preserve-digests "docker://$image@$digest" "docker://$image:$RELEASE_SERIES"
           printf '%s:%s@%s\n' "$image" "$RELEASE_SERIES" "$digest" >>"$GITHUB_STEP_SUMMARY"

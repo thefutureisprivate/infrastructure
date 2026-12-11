@@ -1,25 +1,48 @@
-ARG JELLYFIN_VERSION=12.4
 FROM ghcr.io/jellyfin/jellyfin:12.4@sha256:fea863d0cd9ec445985d9c75fc6ed64e38a1d2766cf0c250a33d553f4fc1b771 AS upstream
-ARG JELLYFIN_VERSION
+ARG UPSTREAM_VERSION
 # The vendor's version command can exit 1 after reporting the assembly version.
-RUN --network=none version=$(/jellyfin/jellyfin --version 2>&1 || test "$?" -eq 1) \
-    && case "$version" in \
-        "Jellyfin.Server $JELLYFIN_VERSION"|"Jellyfin.Server $JELLYFIN_VERSION.0"|"Jellyfin.Server $JELLYFIN_VERSION.0.0") ;; \
-        *) printf 'Expected Jellyfin %s, found %s\n' "$JELLYFIN_VERSION" "$version" >&2; exit 1 ;; \
-    esac
+RUN --network=none set -eu; \
+    release=$(/jellyfin/jellyfin --version 2>&1 || test "$?" -eq 1); \
+    if [ -z "${UPSTREAM_VERSION:-}" ]; then \
+        version=${release#Jellyfin.Server }; \
+        version=${version%.0}; \
+        UPSTREAM_VERSION=${version%.0}; \
+    fi; \
+    printf '%s\n' "$UPSTREAM_VERSION" | grep -Eq '^[0-9]+\.[0-9]+(\.[0-9]+)?$'; \
+    case "$release" in \
+        "Jellyfin.Server $UPSTREAM_VERSION"|"Jellyfin.Server $UPSTREAM_VERSION.0"|"Jellyfin.Server $UPSTREAM_VERSION.0.0") ;; \
+        *) printf 'Expected Jellyfin %s, found %s\n' "$UPSTREAM_VERSION" "$release" >&2; exit 1 ;; \
+    esac; \
+    printf '%s\n' "$UPSTREAM_VERSION" > /tmp/jellyfin-version
 FROM docker.io/library/alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc AS alpine
 RUN apk upgrade --no-cache
 FROM alpine AS build
-ARG JELLYFIN_VERSION
 ENV DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_GENERATE_ASPNET_CERTIFICATE=false DOTNET_NOLOGO=1
-RUN apk add --no-cache ca-certificates curl dotnet10-sdk git
+RUN apk add --no-cache ca-certificates curl dotnet10-sdk gnupg
 WORKDIR /src
-RUN curl --fail --silent --show-error --location --retry 2 \
-        "https://codeload.github.com/jellyfin/jellyfin/tar.gz/refs/tags/v${JELLYFIN_VERSION}" -o /tmp/jellyfin.tar.gz \
-    && echo '6a7c08811cabe6cd3f3ea5fc953f4b082f22ad40b7525f6cf44a786a4c7346ef  /tmp/jellyfin.tar.gz' | sha256sum -c - \
-    && tar -xzf /tmp/jellyfin.tar.gz --strip-components=1 -C /src \
-    && rm /tmp/jellyfin.tar.gz \
-    && sed -i '/Include="\(HarfBuzzSharp\|SkiaSharp\)\.NativeAssets\.Linux"/d' \
+COPY --from=upstream /tmp/jellyfin-version /tmp/jellyfin-version
+RUN set -eu; \
+    archive="jellyfin_$(cat /tmp/jellyfin-version)+deb13"; \
+    repo=https://repo.jellyfin.org/debian/pool/main/j/jellyfin; \
+    keyring=$(mktemp -d); \
+    trap 'rm -rf -- "$keyring"' EXIT; \
+    curl -fsSL --proto '=https' --proto-redir '=https' --retry 2 https://repo.jellyfin.org/jellyfin_team.gpg.key -o "$keyring/team.asc"; \
+    gpg --batch --homedir "$keyring" --import "$keyring/team.asc"; \
+    gpg --batch --homedir "$keyring" --export 4918AABC486CA052358D778D49023CD01DE21A7B > "$keyring/team.gpg"; \
+    test -s "$keyring/team.gpg"; \
+    curl -fsSL --proto '=https' --proto-redir '=https' --retry 2 "$repo/$archive.dsc" -o "$keyring/source.dsc"; \
+    gpgv --keyring "$keyring/team.gpg" --output - "$keyring/source.dsc" > "$keyring/source"; \
+    grep -qxF 'Source: jellyfin' "$keyring/source"; \
+    grep -qxF "Version: ${archive#jellyfin_}" "$keyring/source"; \
+    checksum=$(awk -v file="$archive.tar.gz" '\
+        /^Checksums-Sha256:/{checksums=1; next} /^[^[:space:]]/{checksums=0} \
+        checksums && $3 == file { print $1 }' "$keyring/source"); \
+    test "${#checksum}" -eq 64; \
+    printf '%s\n' "$checksum" | grep -Eq '^[a-f0-9]{64}$'; \
+    curl -fsSL --proto '=https' --proto-redir '=https' --retry 2 "$repo/$archive.tar.gz" -o "$keyring/source.tar.gz"; \
+    printf '%s  %s\n' "$checksum" "$keyring/source.tar.gz" | sha256sum -c -; \
+    tar -xzf "$keyring/source.tar.gz" --strip-components=2 -C /src jellyfin/jellyfin-server
+RUN sed -i '/Include="\(HarfBuzzSharp\|SkiaSharp\)\.NativeAssets\.Linux"/d' \
         Directory.Packages.props src/Jellyfin.Drawing.Skia/Jellyfin.Drawing.Skia.csproj \
     && dotnet publish Jellyfin.Server --configuration Release --no-self-contained \
         --runtime linux-musl-x64 -p:ContinuousIntegrationBuild=true --output /output

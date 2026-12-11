@@ -6,7 +6,7 @@ RUN sed -i 's|http://|https://|g' /etc/apk/repositories \
     && apk add --no-cache "$NGINX_PACKAGE" nginx-mod-http-lua
 
 # Advance this release when Alpine stable packages matching Lua and NDK modules.
-FROM docker.io/library/nginx:1.30.8-alpine@sha256:8eb04fe3b385090e9aa02961f77398ad09b6bf33ab07f6669a5bb7acce22c0d3 AS runtime
+FROM docker.io/library/nginx:1.30.9-alpine@sha256:f4d899d80aace5e118306956588eb256be0a1bcac97058d98e4788cd1c9082d5 AS runtime
 RUN nginx_binary=$(sha256sum /usr/sbin/nginx) \
     && apk add --no-cache lua-resty-core lua5.1-cjson luajit \
     && apk upgrade --no-cache \
