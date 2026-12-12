@@ -1,8 +1,47 @@
-FROM docker.io/invoiceninja/invoiceninja-octane:5.14.1@sha256:349ecf508c6a292eb81a72dd8c720330592dd4bd35be6682b1b72f6cc9f31a69
+FROM docker.io/invoiceninja/invoiceninja-octane:5.14.1@sha256:349ecf508c6a292eb81a72dd8c720330592dd4bd35be6682b1b72f6cc9f31a69 AS upstream
+FROM docker.io/dunglas/frankenphp:1.14.1-php8.5-alpine@sha256:8870212ca8490c94509d5410f6bd7414298234b515b13d5bf68eb0f09a742414
+
 USER 0:0
-# Invoice Ninja uses the bundled SaxonC extension to validate electronic invoices.
-RUN apt-get update \
-    && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --no-install-recommends \
-    && rm -rf /var/lib/apt/lists/* \
+RUN --mount=type=bind,source=common/upgrade-alpine,target=/tmp/upgrade-alpine \
+    sh /tmp/upgrade-alpine
+# Preserve ownership of existing 999:999 volumes. This image has no files owned by Alpine's ping group.
+RUN test -z "$(find / -xdev -gid 999 -print -quit)" \
+    && sed -i 's/^ping:x:999:$/ninja:x:999:/' /etc/group \
+    && adduser -S -D -H -h /app -u 999 -G ninja ninja \
+    && apk add --no-cache chromium curl font-dejavu font-liberation font-noto-cjk gcompat mariadb-client procps \
+    && install-php-extensions bcmath exif gd imagick intl pcntl pdo_mysql soap sodium zip \
     && setcap -r /usr/local/bin/frankenphp
+
+# Preserve the upstream PHP extension and XSLT engine for electronic invoices.
+COPY --from=upstream /lib/libsaxonc*.so.* /usr/local/lib/
+COPY --from=upstream /usr/local/lib/php/extensions/no-debug-zts-20250925/saxon.so /tmp/saxon.so
+COPY --from=upstream /usr/local/etc/php/conf.d/invoiceninja.ini /usr/local/etc/php/conf.d/invoiceninja.ini
+COPY --from=upstream /etc/frankenphp/Caddyfile /etc/frankenphp/Caddyfile
+COPY --from=upstream /usr/local/bin/init.sh /usr/local/bin/init.sh
+COPY --from=upstream --chown=999:999 /app/ /app/
+
+RUN <<'SH'
+set -eu
+install -m 755 /tmp/saxon.so "$(php-config --extension-dir)/saxon.so"
+rm /tmp/saxon.so
+docker-php-ext-enable saxon
+grep -Fq 'if [ "$(dpkg --print-architecture)" = "arm64" ]; then' /usr/local/bin/init.sh
+sed -i '/^export SNAPPDF_CHROMIUM_PATH=/,/^fi$/c\export SNAPPDF_CHROMIUM_PATH=${SNAPPDF_CHROMIUM_PATH:-/usr/local/bin/invoice-chromium}' \
+    /usr/local/bin/init.sh
+cat > /usr/local/bin/invoice-chromium <<'CHROMIUM'
+#!/bin/sh
+# Chromium is native to Alpine. SaxonC's compatibility preload crashes it on exit.
+unset LD_PRELOAD
+exec /usr/bin/chromium "$@"
+CHROMIUM
+chmod 0755 /usr/local/bin/invoice-chromium
+ln -s /app/storage /var/www/html/storage
+chown -R 999:999 /config /data
+SH
+
+ENV LD_PRELOAD=/lib/libgcompat.so.0
+WORKDIR /app
 USER 999:999
+EXPOSE 8000
+ENTRYPOINT ["/usr/local/bin/init.sh"]
+CMD ["frankenphp", "php-cli", "artisan", "octane:frankenphp"]

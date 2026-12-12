@@ -116,7 +116,36 @@ case "$target" in
                 exec /usr/local/bin/python3 -m homeassistant --config /config --skip-pip')
         check=(python3 -c 'from http.client import HTTPConnection; c=HTTPConnection("127.0.0.1",8123,timeout=4); c.request("GET","/api/"); assert c.getresponse().status==401')
         ;;
-    invoice-ninja) probe /bin/sh -ec 'php --version && frankenphp version' ;;
+    invoice-ninja)
+        # PHP variables expand in the program passed to the container.
+        # shellcheck disable=SC2016
+        probe /bin/sh -ec '
+            . /etc/os-release
+            test "$ID" = alpine
+            php --version
+            frankenphp version
+            cat >/tmp/xslt-check.php << "PHP"
+<?php
+$processor = new Saxon\SaxonProcessor();
+$input = $processor->parseXmlFromString("<invoice>42</invoice>");
+$stylesheet = $processor->newXslt30Processor()->compileFromString(<<<XML
+<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+  <xsl:template match="/"><xsl:value-of select="invoice"/></xsl:template>
+</xsl:stylesheet>
+XML);
+$result = $stylesheet->transformToValue($input);
+if ($result->size() !== 1 || $result->itemAt(0)->getStringValue() !== "42") {
+    exit(1);
+}
+PHP
+            frankenphp php-cli /tmp/xslt-check.php
+            printf "%s\n" "<html><title>Invoice</title><p>42</p></html>" >/tmp/invoice.html
+            HOME=/tmp XDG_CONFIG_HOME=/tmp/chromium-config XDG_CACHE_HOME=/tmp/chromium-cache \
+                /usr/local/bin/invoice-chromium --headless --no-sandbox --disable-gpu --disable-dev-shm-usage \
+                --user-data-dir=/tmp/chromium --print-to-pdf=/tmp/invoice.pdf file:///tmp/invoice.html \
+                >/tmp/chromium.log 2>&1 || { cat /tmp/chromium.log; exit 1; }
+            test "$(head -c 5 /tmp/invoice.pdf)" = "%PDF-"'
+        ;;
     jellyfin)
         probe /bin/sh -ec '
             cd /usr/lib/jellyfin-ffmpeg
@@ -164,7 +193,28 @@ case "$target" in
             socket.onerror = () => process.exit(1);
             setTimeout(() => process.exit(1), 2000)')
         ;;
-    paperless) probe python3 -c 'import django, ocrmypdf; print(django.get_version())' ;;
+    paperless)
+        # shellcheck disable=SC2016
+        probe /bin/sh -ec '
+            . /etc/os-release
+            test "$ID" = alpine
+            tesseract --list-langs | grep -Fx eng
+            python3 - << "PY"
+import sqlite3
+import django
+import ocrmypdf
+import sqlite_vec
+import torch
+
+tensor = torch.tensor([[3.0, 4.0]])
+assert (tensor @ tensor.T).item() == 25
+with sqlite3.connect(":memory:") as database:
+    database.enable_load_extension(True)
+    sqlite_vec.load(database)
+    assert database.execute("select vec_version()").fetchone()[0]
+print(django.get_version(), ocrmypdf.__version__, torch.__version__)
+PY'
+        ;;
     step-ca)
         probe /usr/local/bin/step-kms-plugin version
         container=$("${sandbox[@]}" run --detach "${policy[@]}" -e STEPPATH=/tmp/step --entrypoint /bin/sh "$image" -ec '

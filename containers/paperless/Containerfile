@@ -1,17 +1,130 @@
-FROM ghcr.io/paperless-ngx/paperless-ngx:3.6.0@sha256:1b19c2776eac9188d3ce2dde9795ef97260c190ba8ad5abf77a3f8a74e2125d0
+FROM ghcr.io/paperless-ngx/paperless-ngx:3.6.0@sha256:1b19c2776eac9188d3ce2dde9795ef97260c190ba8ad5abf77a3f8a74e2125d0 AS upstream
+
+FROM docker.io/library/python:3.14.11-alpine3.25@sha256:fc403c2c50f4565c87acd31ec1c134cd3bbd7819a35f3018307515d7ed1f6c86
+LABEL org.opencontainers.image.licenses="GPL-3.0-only"
 USER 0:0
-RUN apt-get update \
-    && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --no-install-recommends \
-    && rm -rf /var/lib/apt/lists/*
-RUN <<'PYTHON'
+ENV S6_BEHAVIOUR_IF_STAGE2_FAILS=2 \
+    S6_CMD_WAIT_FOR_SERVICES_MAXTIME=0 \
+    S6_READ_ONLY_ROOT=1 \
+    S6_VERBOSITY=1 \
+    PATH=/command:$PATH \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PNGX_CONTAINERIZED=1 \
+    UV_PYTHON_DOWNLOADS=never
+
+RUN apk upgrade --no-cache \
+    && apk add --no-cache bash coreutils curl file font-liberation fontconfig gcompat gettext ghostscript gnupg \
+       jbig2dec jbig2enc libgomp libmagic libpq libstdc++ libxml2 libxslt mariadb-client mariadb-connector-c \
+       pngquant poppler-utils postgresql17-client qpdf s6-overlay tesseract-ocr tesseract-ocr-data-deu \
+       tesseract-ocr-data-eng tesseract-ocr-data-osd tzdata unpaper \
+    && ln -s /bin/bash /usr/bin/bash \
+    && addgroup -S -g 1000 paperless \
+    && adduser -S -D -H -u 1000 -G paperless -h /usr/src/paperless paperless \
+    && install -d -o paperless -g paperless /usr/src/paperless/data /usr/src/paperless/media \
+       /usr/src/paperless/consume /usr/src/paperless/export \
+    && install -d -m 0700 -o paperless -g paperless /usr/src/paperless/.gnupg \
+    && chmod 1777 /run /var/cache/fontconfig \
+    && chmod u-s /usr/bin/s6-overlay-suexec
+
+WORKDIR /usr/src/paperless/src
+COPY --from=upstream /etc/s6-overlay/s6-rc.d/ /etc/s6-overlay/s6-rc.d/
+COPY --from=upstream /usr/local/bin/wait-for-redis.py /usr/local/bin/wait-for-redis.py
+COPY --from=upstream --chown=1000:1000 /usr/src/paperless/src/ /usr/src/paperless/src/
+COPY --from=upstream --chown=1000:1000 /usr/src/paperless/static/ /usr/src/paperless/static/
+
+# Check configured OCR languages at startup using the packages baked into the image.
+RUN --network=none <<'SH'
 set -eu
+cat > /etc/s6-overlay/s6-rc.d/init-tesseract-langs/run <<'LANGUAGES'
+#!/command/with-contenv /usr/bin/bash
+set -euo pipefail
+read -r -a requested <<<"${PAPERLESS_OCR_LANGUAGES:-}"
+installed=$(tesseract --list-langs)
+for language in "${requested[@]}"; do
+    if ! grep -Fxq -- "$language" <<<"$installed"; then
+        printf 'OCR language %s is missing from this image. Install its Alpine language package at build time.\n' "$language" >&2
+        exit 1
+    fi
+done
+LANGUAGES
+chmod 0755 /etc/s6-overlay/s6-rc.d/init-tesseract-langs/run
+SH
+
+RUN --mount=type=bind,from=upstream,source=/usr/local/lib/python3.14/site-packages,target=/tmp/upstream-site <<'SH'
+set -eu
+apk add --no-cache --virtual .paperless-build-deps build-base cargo libffi-dev libjpeg-turbo-dev \
+    libpq-dev libxml2-dev libxslt-dev mariadb-connector-c-dev openssl-dev patchelf pkgconf qpdf-dev \
+    uv zlib-dev
+
+# Keep the native dependencies on the pinned upstream lockfile.
+uv export --quiet --frozen --all-extras --no-dev --no-emit-package torch --no-emit-package sqlite-vec \
+    --no-emit-package psycopg-c --output-file /tmp/alpine-requirements.txt
+python3 - <<'PY'
+from pathlib import Path
+import tomllib
+
+with open("uv.lock", "rb") as lockfile:
+    lock = tomllib.load(lockfile)
+sources = [package["sdist"] for package in lock["package"]
+           if package["name"] == "psycopg-c" and "sdist" in package]
+assert len(sources) == 1, "Expected the locked psycopg-c source distribution"
+source, = sources
+with Path("/tmp/alpine-requirements.txt").open("a") as requirements:
+    requirements.write(f"psycopg-c @ {source['url']} --hash={source['hash']}\n")
+PY
+uv pip install --system --no-cache --require-hashes --no-deps -r /tmp/alpine-requirements.txt
 cat >/tmp/security-requirements.txt <<'REQUIREMENTS'
 nltk==3.10.4 --hash=sha256:769ba5413f265b7d3e87cd163cc28efa01e29eeef8bb6080bc907949d9fcfb51
 oauthlib==4.0.1 --hash=sha256:498a298876e996301950a5b053d12c31628bb7b895db03666430c69ce182eb61
 REQUIREMENTS
-python3 -m pip install --no-cache-dir --no-deps --require-hashes -r /tmp/security-requirements.txt
-rm /tmp/security-requirements.txt
+uv pip install --system --no-cache --no-deps --require-hashes -r /tmp/security-requirements.txt
+
+# Reuse the pinned CPU wheel and sqlite-vec build that Paperless supplies.
+# On x86-64, use musl's 64-bit file, resolver and thread functions for the GNU aliases.
+test "$(uname -m)" = x86_64
+site=/usr/local/lib/python3.14/site-packages
+cp -a /tmp/upstream-site/torch /tmp/upstream-site/torchgen /tmp/upstream-site/functorch \
+    /tmp/upstream-site/torch-*.dist-info /tmp/upstream-site/sqlite_vec \
+    /tmp/upstream-site/sqlite_vec-*.dist-info "$site/"
+ln -sf /usr/lib/libgomp.so.1 "$site/torch/lib/libgomp.so.1"
+test -f "$site/torch/_C.cpython-314-x86_64-linux-gnu.so"
+for module in "$site/torch/"*.cpython-314-x86_64-linux-gnu.so; do
+    ln -s "${module##*/}" "${module%.cpython-314-x86_64-linux-gnu.so}.so"
+done
+cat >/tmp/torch-symbols <<'SYMBOLS'
+fcntl64 fcntl
+__res_init res_init
+__pthread_key_create pthread_key_create
+SYMBOLS
+for library in libc10.so libtorch_cpu.so libtorch_python.so; do
+    patchelf --rename-dynamic-symbols /tmp/torch-symbols "$site/torch/lib/$library"
+done
+
 python3 -m pip uninstall -y pip
 rm -rf /usr/local/lib/python3.14/ensurepip
-PYTHON
+rm /tmp/alpine-requirements.txt /tmp/security-requirements.txt /tmp/torch-symbols
+apk del .paperless-build-deps
+SH
+
+# Alpine's s6-overlay otherwise tries to rewrite legacy bundles at startup.
+RUN --network=none <<'SH'
+set -eu
+for bundle in user user2; do
+    source="/etc/s6-overlay/s6-rc.d/$bundle"
+    if [ -d "$source" ]; then
+        cp -a "$source/." "/etc/s6-overlay/user-bundles.d/$bundle/"
+        rm -r "$source"
+    fi
+done
+
+# Make the packaged fonts available to the read-only runtime without rebuilding its cache.
+chmod 0755 /var/cache/fontconfig
+fc-cache -rs
+SH
+
+ENV LD_PRELOAD=/lib/libgcompat.so.0
 USER 1000:1000
+VOLUME ["/usr/src/paperless/data", "/usr/src/paperless/media", "/usr/src/paperless/consume", "/usr/src/paperless/export"]
+EXPOSE 8000
+ENTRYPOINT ["/init"]
