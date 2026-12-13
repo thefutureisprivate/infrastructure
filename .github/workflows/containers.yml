@@ -231,6 +231,37 @@ jobs:
       series: "${{ matrix.series }}"
       version-image: "${{ matrix.version-image || '' }}"
 
+  container_ci:
+    name: "Container CI"
+    needs: ["aggregate_checks", "plan", "allocator", "release_checks", "allocator_release_checks"]
+    if: "${{ always() && github.event_name == 'pull_request' }}"
+    runs-on: "ubuntu-26.04"
+    timeout-minutes: 5
+    permissions:
+      actions: "read"
+    steps:
+      - name: "Require all planned checks to pass"
+        env:
+          GH_TOKEN: "${{ github.token }}"
+          PLAN: "${{ toJSON(needs.plan.outputs) }}"
+        run: |
+          set -euo pipefail
+          # Check each matrix job and keep the latest result when a job was rerun.
+          gh api --method GET --paginate --slurp \
+            "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs" \
+            -f filter=all -f per_page=100 |
+            jq -e --argjson plan "$PLAN" '
+              ["Select container builds", "Test vulnerability aggregation",
+                (if ($plan.allocator | fromjson) then "Qualify the shared hardened_malloc artifact / build" else empty end),
+                ($plan.releases | fromjson | .[] | "Release checks / \(.image) / build"),
+                ($plan["allocator-releases"] | fromjson | .[] | "Allocator release checks / \(.image) / build")
+              ] as $required
+              | ([.[].jobs[]] | group_by(.name) | map(max_by(.id)) | INDEX(.name)) as $jobs
+              | [$required[] | select($jobs[.].conclusion != "success")] as $failed
+              | if ($failed | length) == 0 then "All planned container checks passed."
+                else error("Unsuccessful or missing checks: \($failed | join(", "))") end
+            '
+
   code_scanning:
     name: "Import the complete container vulnerability snapshot"
     needs: ["aggregate_checks", "plan", "allocator", "allocator_publish", "release", "allocator_release"]
