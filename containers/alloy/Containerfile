@@ -1,6 +1,90 @@
-FROM docker.io/grafana/alloy:v1.22.1@sha256:74a1164f67d9ca7aa08e2d83cbe757bfcc1347376f89b90ac41ab1b668881ee9
+FROM docker.io/grafana/alloy:v1.22.1@sha256:74a1164f67d9ca7aa08e2d83cbe757bfcc1347376f89b90ac41ab1b668881ee9 AS upstream
+RUN --network=none /bin/alloy --version | sed -nE '1s/^alloy, version (v[0-9]+\.[0-9]+\.[0-9]+) .*/\1/p' > /alloy-release \
+    && test -s /alloy-release
+
+FROM docker.io/library/alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc AS alpine
 USER 0:0
-RUN apt-get update \
-    && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --no-install-recommends \
-    && rm -rf /var/lib/apt/lists/*
+RUN apk upgrade --no-cache
+
+FROM alpine AS journal
+RUN apk add --no-cache bash build-base curl gperf libcap-dev libucontext-dev linux-headers \
+    lz4-dev meson musl-libintl ninja openssl-dev py3-elftools py3-jinja2 util-linux-dev xz-dev zstd-dev
+WORKDIR /src
+# Use the source and checksum recorded for Alpine's signed systemd-boot package.
+RUN <<'SH'
+set -eu
+apk fetch --no-cache --output /tmp systemd-boot
+set -- /tmp/systemd-boot-*.apk
+test "$#" -eq 1
+apk verify "$1"
+tar -Oxzf "$1" .PKGINFO >/tmp/package-metadata
+version=$(sed -nE 's/^pkgver = ([0-9]+(\.[0-9]+)*)-r[0-9]+$/\1/p' /tmp/package-metadata)
+commit=$(sed -nE 's/^commit = ([0-9a-f]{40})$/\1/p' /tmp/package-metadata)
+test -n "$version" && test -n "$commit"
+archive="systemd-$version.tar.gz"
+curl -fsSLo /tmp/APKBUILD "https://raw.githubusercontent.com/alpinelinux/aports/$commit/main/systemd-boot/APKBUILD"
+checksum=$(awk -v archive="$archive" '$2 == archive && length($1) == 128 {print $1}' /tmp/APKBUILD)
+test -n "$checksum"
+curl -fsSLo "/tmp/$archive" "https://codeload.github.com/systemd/systemd/tar.gz/refs/tags/v$version"
+printf '%s  %s\n' "$checksum" "/tmp/$archive" | sha512sum -c -
+tar -xf "/tmp/$archive" --strip-components=1
+SH
+RUN --network=none <<'SH'
+set -eu
+meson setup build --buildtype=release --auto-features=disabled -Dlibc=musl -Dmode=release \
+    -Dtests=false -Dopenssl=enabled -Dlz4=enabled -Dxz=enabled -Dzstd=enabled
+meson compile -C build -j 4 libsystemd
+library=$(find build -type f -name 'libsystemd.so.0.*')
+install -Dm0644 "$library" /output/lib/libsystemd.so.0
+install -Dm0644 LICENSE.LGPL2.1 /output/licenses/libsystemd/COPYING.LGPL2.1
+SH
+
+FROM docker.io/library/golang:1.27.5-alpine3.24@sha256:b06f2e2c1335c73a9a528db388690cf5190e2d93d1352bfe962ddd2cfc21b968 AS source
+RUN apk add --no-cache git
+COPY --from=upstream /bin/alloy /tmp/upstream-alloy
+COPY --from=upstream /alloy-release /tmp/alloy-release
+WORKDIR /src/alloy
+RUN <<'SH'
+set -eu
+read -r version </tmp/alloy-release
+revision=$(go version -m /tmp/upstream-alloy | sed -nE 's/^[[:space:]]+build[[:space:]]+vcs\.revision=([0-9a-f]{40})$/\1/p')
+test -n "$revision"
+git init --quiet .
+git -c transfer.fsckObjects=true fetch --quiet --depth=1 --no-tags https://github.com/grafana/alloy.git "refs/tags/$version"
+test "$(git rev-parse 'FETCH_HEAD^{commit}')" = "$revision"
+git checkout --quiet --detach "$revision"
+SH
+
+FROM docker.io/library/node:26-alpine3.25@sha256:86e5f875d14818ce8131f24a3e8936c20694140045b8f03b645e60534852424e AS ui
+RUN apk upgrade --no-cache
+WORKDIR /ui
+COPY --from=source /src/alloy/internal/web/ui/ /ui/
+RUN npm ci --no-audit --no-fund && npm run build
+
+FROM source AS build
+RUN apk add --no-cache bash build-base linux-headers pkgconf
+COPY --from=ui /ui/dist/ /src/alloy/internal/web/ui/dist/
+COPY --from=journal /src/src/systemd/ /usr/include/systemd/
+ENV CGO_ENABLED=1 GOTOOLCHAIN=local GOMAXPROCS=6 GOFLAGS="-mod=readonly -trimpath"
+# Keep module extraction outside the overlay and use the generated collector from the release tree.
+RUN --mount=type=cache,target=/go/pkg/mod,sharing=locked \
+    --mount=type=cache,target=/root/.cache/go-build,sharing=locked \
+    test -s collector/components.go \
+    && VERSION="$(cat /tmp/alloy-release)" RELEASE_BUILD=1 SKIP_UI_BUILD=1 SKIP_CODE_GENERATION=1 \
+       GO_TAGS='netgo embedalloyui promtail_journal_enabled' make alloy
+
+FROM alpine
+RUN apk add --no-cache ca-certificates libcap libcrypto3 libgcc libucontext lz4-libs musl-libintl tzdata xz-libs zstd-libs \
+    && addgroup -S -g 10002 alloy \
+    && adduser -S -D -H -u 10002 -G alloy alloy \
+    && install -d -m 0770 -o alloy -g alloy /var/lib/alloy/data /var/lib/alloy/supervisor
+COPY --from=journal /output/lib/ /usr/lib/
+COPY --from=journal /output/licenses/ /usr/share/licenses/
+COPY --from=build /src/alloy/build/alloy /bin/alloy
+COPY --from=upstream /etc/alloy/config.alloy /etc/alloy/config.alloy
+COPY --from=upstream /bin/otelcol /bin/otel-supervisor /bin/
+RUN --network=none sed -i '1s|^#!/usr/bin/sh$|#!/bin/sh|' /bin/otelcol /bin/otel-supervisor
+ENV ALLOY_DEPLOY_MODE=docker
 USER 10002:10002
+ENTRYPOINT ["/bin/alloy"]
+CMD ["run", "/etc/alloy/config.alloy", "--storage.path=/var/lib/alloy/data"]

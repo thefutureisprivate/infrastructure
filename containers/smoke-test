@@ -80,7 +80,24 @@ case "$target" in
 esac
 
 case "$target" in
-    alloy) probe /bin/alloy --version ;;
+    alloy)
+        # shellcheck disable=SC2016
+        probe /bin/sh -ec '
+            . /etc/os-release
+            test "$ID" = alpine
+            ldd /usr/lib/libsystemd.so.0 >/tmp/journal-linkage
+            grep -q /lib/ld-musl- /tmp/journal-linkage
+            /bin/alloy --version
+            /bin/otelcol --help >/dev/null
+            /bin/otel-supervisor --help >/dev/null'
+        container=$("${sandbox[@]}" run --detach "${policy[@]}" --entrypoint /bin/sh "$image" -ec '
+            mkdir -p /tmp/journal
+            printf "%s\n" "loki.source.journal \"probe\" {" \
+                "  path = \"/tmp/journal\"" "  forward_to = []" "}" > /tmp/journal.alloy
+            exec /bin/alloy run --server.http.listen-addr=127.0.0.1:12345 \
+                --storage.path=/tmp/alloy /tmp/journal.alloy')
+        check=(wget -qO- http://127.0.0.1:12345/-/healthy)
+        ;;
     certbot)
         probe /bin/sh -ec '
             certbot --config-dir /tmp/config --work-dir /tmp/work --logs-dir /tmp/logs plugins | grep -q dns-desec' ;;
@@ -116,7 +133,40 @@ case "$target" in
                 exec /usr/local/bin/python3 -m homeassistant --config /config --skip-pip')
         check=(python3 -c 'from http.client import HTTPConnection; c=HTTPConnection("127.0.0.1",8123,timeout=4); c.request("GET","/api/"); assert c.getresponse().status==401')
         ;;
-    invoice-ninja) probe /bin/sh -ec 'php --version && frankenphp version' ;;
+    invoice-ninja)
+        # PHP variables expand in the program passed to the container.
+        # shellcheck disable=SC2016
+        probe /bin/sh -ec '
+            . /etc/os-release
+            test "$ID" = alpine
+            if apk info -e gcompat; then exit 1; fi
+            php --version
+            frankenphp version
+            cat >/tmp/xslt-check.php << "PHP"
+<?php
+require "/app/vendor/autoload.php";
+require "/app/bootstrap/app.php";
+$xml = <<<XML
+<Invoice xmlns="urn:oasis:names:specification:ubl:schema:xsd:Invoice-2"
+    xmlns:cbc="urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2">
+  <cbc:ID>ALPINE-SMOKE</cbc:ID>
+</Invoice>
+XML;
+$validator = new App\Services\EDocument\Standards\Validation\XsltDocumentValidator($xml);
+$errors = $validator->validate()->getErrors();
+if (isset($errors["general"]) || empty($errors["stylesheet"]) || !is_string($validator->getHtml())) {
+    fwrite(STDERR, json_encode($errors, JSON_PRETTY_PRINT) . PHP_EOL);
+    exit(1);
+}
+PHP
+            frankenphp php-cli /tmp/xslt-check.php
+            printf "%s\n" "<html><title>Invoice</title><p>42</p></html>" >/tmp/invoice.html
+            HOME=/tmp XDG_CONFIG_HOME=/tmp/chromium-config XDG_CACHE_HOME=/tmp/chromium-cache \
+                /usr/bin/chromium --headless --no-sandbox --disable-gpu --disable-dev-shm-usage \
+                --user-data-dir=/tmp/chromium --print-to-pdf=/tmp/invoice.pdf file:///tmp/invoice.html \
+                >/tmp/chromium.log 2>&1 || { cat /tmp/chromium.log; exit 1; }
+            test "$(head -c 5 /tmp/invoice.pdf)" = "%PDF-"'
+        ;;
     jellyfin)
         probe /bin/sh -ec '
             cd /usr/lib/jellyfin-ffmpeg
@@ -138,6 +188,8 @@ case "$target" in
         probe /bin/sh -ec '/sbin/kanidm --help && /sbin/kanidm-mail-sender --help' ;;
     mariadb)
         attempts=60
+        # shellcheck disable=SC2016
+        probe /bin/sh -ec '. /etc/os-release; test "$ID" = alpine; mariadbd --version'
         container=$("${sandbox[@]}" run --detach "${policy[@]}" \
             --tmpfs /var/lib/mysql:rw,mode=1777 --tmpfs /run/mysqld:rw,mode=1777 \
             -e MARIADB_ROOT_PASSWORD=disposable-root -e MARIADB_DATABASE=smoke \
@@ -164,7 +216,31 @@ case "$target" in
             socket.onerror = () => process.exit(1);
             setTimeout(() => process.exit(1), 2000)')
         ;;
-    paperless) probe python3 -c 'import django, ocrmypdf; print(django.get_version())' ;;
+    paperless)
+        # shellcheck disable=SC2016
+        probe /bin/sh -ec '
+            . /etc/os-release
+            test "$ID" = alpine
+            if apk info -e gcompat; then exit 1; fi
+            tesseract --list-langs | grep -Fx eng
+            python3 - << "PY"
+import sqlite3
+import django
+import ocrmypdf
+from sentence_transformers import SentenceTransformer
+import sqlite_vec
+import torch
+
+tensor = torch.tensor([[3.0, 4.0]])
+assert (tensor @ tensor.T).item() == 25
+with sqlite3.connect(":memory:") as database:
+    database.enable_load_extension(True)
+    sqlite_vec.load(database)
+    assert database.execute("select vec_distance_L2(?, ?)", ("[3,4]", "[0,0]")).fetchone() == (5.0,)
+assert SentenceTransformer is not None
+print(django.get_version(), ocrmypdf.__version__, torch.__version__)
+PY'
+        ;;
     step-ca)
         probe /usr/local/bin/step-kms-plugin version
         container=$("${sandbox[@]}" run --detach "${policy[@]}" -e STEPPATH=/tmp/step --entrypoint /bin/sh "$image" -ec '

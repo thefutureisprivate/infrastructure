@@ -33,11 +33,6 @@ runs:
         output: "trivy.json"
         exit-code: "0"
 
-    - name: "Convert the Trivy report to SARIF"
-      if: "${{ !cancelled() && steps.trivy.outcome == 'success' }}"
-      shell: "bash"
-      run: "trivy convert --format sarif --output trivy.sarif trivy.json"
-
     - name: "Install Grype"
       id: "grype"
       if: "${{ !cancelled() }}"
@@ -47,12 +42,27 @@ runs:
         cache-db: false
 
     - name: "Scan the OCI archive with Grype"
+      id: "grype-scan"
       if: "${{ !cancelled() && steps.grype.outcome == 'success' }}"
       shell: "bash"
       env:
         GRYPE: "${{ steps.grype.outputs.cmd }}"
         GRYPE_CHECK_FOR_APP_UPDATE: "false"
-      run: '"$GRYPE" oci-archive:image.tar --output json=grype.json --output sarif=grype.sarif'
+      run: '"$GRYPE" oci-archive:image.tar --output json=grype.json'
+
+    - name: "Validate both reports and alert on vulnerabilities"
+      if: "${{ success() && steps.trivy.outcome == 'success' && steps.grype-scan.outcome == 'success' }}"
+      shell: "bash"
+      env:
+        ALLOW_EMPTY_TRIVY: "${{ inputs.allow-empty-trivy }}"
+      run: |
+        containers/check-vulnerabilities trivy.json grype.json
+        manifest=$(jq -er '
+          .manifests |
+          if length == 1 and .[0].mediaType == "application/vnd.oci.image.manifest.v1+json"
+          then .[0].digest else error("Expected one OCI image manifest") end
+        ' image-oci/index.json)
+        python3 containers/aggregate-vulnerabilities.py receipt "$manifest" "$ALLOW_EMPTY_TRIVY"
 
     - name: "Retain vulnerability reports"
       if: "${{ !cancelled() }}"
@@ -62,13 +72,10 @@ runs:
         path: |
           trivy.json
           grype.json
-          trivy.sarif
-          grype.sarif
+          image-scan.json
         retention-days: "30"
         if-no-files-found: "error"
 
-    - name: "Validate both reports and alert on vulnerabilities"
+    - name: "Require a receipt for both completed scans"
       shell: "bash"
-      env:
-        ALLOW_EMPTY_TRIVY: "${{ inputs.allow-empty-trivy }}"
-      run: "containers/check-vulnerabilities trivy.json grype.json"
+      run: "test -s image-scan.json"

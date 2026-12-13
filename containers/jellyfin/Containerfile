@@ -42,6 +42,22 @@ RUN set -eu; \
     curl -fsSL --proto '=https' --proto-redir '=https' --retry 2 "$repo/$archive.tar.gz" -o "$keyring/source.tar.gz"; \
     printf '%s  %s\n' "$checksum" "$keyring/source.tar.gz" | sha256sum -c -; \
     tar -xzf "$keyring/source.tar.gz" --strip-components=2 -C /src jellyfin/jellyfin-server
+COPY --from=upstream /jellyfin/MediaBrowser.Providers.dll /tmp/upstream/
+# Debian's source archive omits Markdown. Restore the embedded attribution
+# from the matching upstream image if the source tree is missing it.
+COPY <<'CS' /tmp/restore-notice.cs
+#:property PublishAot=false
+using System.Reflection;
+
+const string destination = "/src/MediaBrowser.Providers/Plugins/ListenBrainz/Configuration/NOTICE.md";
+if (File.Exists(destination) || !Directory.Exists(Path.GetDirectoryName(destination))) return;
+using var notice = Assembly.LoadFile("/tmp/upstream/MediaBrowser.Providers.dll")
+    .GetManifestResourceStream("MediaBrowser.Providers.Plugins.ListenBrainz.Configuration.NOTICE.md");
+if (notice is null) return;
+using var output = File.Create(destination);
+notice.CopyTo(output);
+CS
+RUN --network=none dotnet run --file /tmp/restore-notice.cs -p:NuGetAudit=false -p:RestoreSources=/tmp
 RUN sed -i '/Include="\(HarfBuzzSharp\|SkiaSharp\)\.NativeAssets\.Linux"/d' \
         Directory.Packages.props src/Jellyfin.Drawing.Skia/Jellyfin.Drawing.Skia.csproj \
     && dotnet publish Jellyfin.Server --configuration Release --no-self-contained \

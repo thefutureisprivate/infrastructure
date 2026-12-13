@@ -1,0 +1,13 @@
+#!/bin/sh
+set -eu
+
+refs=$(git ls-remote --refs --tags --sort='-version:refname' https://github.com/GrapheneOS/hardened_malloc.git)
+printf '%s\n' "$refs" | awk '
+    $2 ~ /^refs\/tags\/[0-9]+$/ && length($2) == 20 {
+        sub(/^refs\/tags\//, "", $2)
+        print $1, $2
+        found = 1
+        exit
+    }
+    END { if (!found) exit 1 }
+'

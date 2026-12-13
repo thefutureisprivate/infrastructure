@@ -2,20 +2,30 @@ FROM docker.io/library/alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e31154951
 RUN apk add --no-cache build-base clang git linux-headers lld llvm openssh-keygen \
     && apk upgrade --no-cache
 ENV CC=clang CXX=clang++ AR=llvm-ar RANLIB=llvm-ranlib
-ARG APP_VERSION=2026120600
-ENV HARDENED_MALLOC_REF=refs/tags/${APP_VERSION}
+ARG HARDENED_MALLOC_VERSION
+ARG HARDENED_MALLOC_TAG_OBJECT
 COPY common/check-elf /usr/local/bin/
 COPY common/grapheneos-allowed-signers /usr/local/share/
+COPY hardened-malloc/select-release /tmp/select-release
 WORKDIR /usr/src/hardened_malloc
-RUN git init --quiet \
-    && git fetch --no-tags --depth=1 https://github.com/GrapheneOS/hardened_malloc.git \
-        "$HARDENED_MALLOC_REF:$HARDENED_MALLOC_REF"
-RUN --network=none set -eu; \
-    tag=$(git rev-parse --verify "${HARDENED_MALLOC_REF}^{tag}"); \
-    if [ "$tag" != efc88442ad654ee79aea36d690ff61fd46c25b46 ]; then \
-        printf 'Unexpected hardened_malloc tag object for %s\n' "$HARDENED_MALLOC_REF" >&2; \
-        exit 1; \
+RUN set -eu; \
+    if [ -z "${HARDENED_MALLOC_VERSION:-}${HARDENED_MALLOC_TAG_OBJECT:-}" ]; then \
+        release=$(sh /tmp/select-release); \
+        HARDENED_MALLOC_TAG_OBJECT=${release%% *}; \
+        HARDENED_MALLOC_VERSION=${release#* }; \
     fi; \
+    printf '%s\n' "$HARDENED_MALLOC_VERSION" | grep -Eq '^[0-9]{10}$'; \
+    printf '%s\n' "$HARDENED_MALLOC_TAG_OBJECT" | grep -Eq '^[a-f0-9]{40}$'; \
+    git init --quiet; \
+    git -c transfer.fsckObjects=true fetch --no-tags --depth=1 https://github.com/GrapheneOS/hardened_malloc.git \
+        "refs/tags/$HARDENED_MALLOC_VERSION"; \
+    tag=$(git rev-parse --verify 'FETCH_HEAD^{tag}'); \
+    test "$tag" = "$HARDENED_MALLOC_TAG_OBJECT"; \
+    name=$(git cat-file tag "$tag" | awk '/^$/{exit} $1=="tag"{print $2}'); \
+    test "$name" = "$HARDENED_MALLOC_VERSION"; \
+    printf '%s\n' "$tag" > /tmp/allocator-tag-object
+RUN --network=none set -eu; \
+    tag=$(cat /tmp/allocator-tag-object); \
     git -c gpg.ssh.allowedSignersFile=/usr/local/share/grapheneos-allowed-signers verify-tag "$tag"; \
     git checkout --quiet --detach "${tag}^{commit}"; \
     make -j4 LDFLAGS=-fuse-ld=lld CONFIG_NATIVE=false CONFIG_CXX_ALLOCATOR=false; \

@@ -1,8 +1,62 @@
-FROM docker.io/invoiceninja/invoiceninja-octane:5.14.1@sha256:349ecf508c6a292eb81a72dd8c720330592dd4bd35be6682b1b72f6cc9f31a69
+FROM docker.io/invoiceninja/invoiceninja-octane:5.14.1@sha256:349ecf508c6a292eb81a72dd8c720330592dd4bd35be6682b1b72f6cc9f31a69 AS upstream
+RUN --network=none php -r '$processor = new Saxon\SaxonProcessor(); echo $processor->version(), "\n";' \
+    | sed -nE 's/^SaxonC-HE ([0-9]+)\.([0-9]+)(\.[0-9]+)? from Saxonica$/SaxonHE\1-\2/p' > /tmp/saxon-release \
+    && test -s /tmp/saxon-release
+
+FROM docker.io/library/alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc AS saxon
+RUN apk upgrade --no-cache && apk add --no-cache curl jq openjdk25-jdk unzip
+COPY --from=upstream /tmp/saxon-release /tmp/saxon-release
+COPY invoice-ninja/InvoiceXslt.java /tmp/InvoiceXslt.java
+RUN <<'SH'
+set -eu
+read -r tag </tmp/saxon-release
+asset="${tag}J.zip"
+curl -fsSLo /tmp/release.json "https://api.github.com/repos/Saxonica/Saxon-HE/releases/tags/$tag"
+digest=$(jq -er --arg asset "$asset" --arg tag "$tag" '
+    select(.tag_name == $tag and (.draft | not)) |
+    .assets[] | select(.name == $asset) | .digest | select(test("^sha256:[a-f0-9]{64}$"))' /tmp/release.json)
+curl -fsSLo /tmp/saxon.zip "https://github.com/Saxonica/Saxon-HE/releases/download/$tag/$asset"
+printf '%s  /tmp/saxon.zip\n' "${digest#sha256:}" | sha256sum -c -
+unzip -q /tmp/saxon.zip -d /opt/saxon
+javac -cp '/opt/saxon/*:/opt/saxon/lib/*' -d /opt/saxon /tmp/InvoiceXslt.java
+SH
+
+FROM docker.io/dunglas/frankenphp:1.14.1-php8.5-alpine@sha256:8870212ca8490c94509d5410f6bd7414298234b515b13d5bf68eb0f09a742414
+
 USER 0:0
-# Invoice Ninja uses the bundled SaxonC extension to validate electronic invoices.
-RUN apt-get update \
-    && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --no-install-recommends \
-    && rm -rf /var/lib/apt/lists/* \
+RUN --mount=type=bind,source=common/upgrade-alpine,target=/tmp/upgrade-alpine \
+    sh /tmp/upgrade-alpine
+# Preserve ownership of existing 999:999 volumes. This image has no files owned by Alpine's ping group.
+RUN apk add --no-cache --virtual .ownership-check findutils \
+    && owned=$(find / -xdev -gid 999 -print -quit) && test -z "$owned" \
+    && sed -i 's/^ping:x:999:$/ninja:x:999:/' /etc/group \
+    && adduser -S -D -H -h /app -u 999 -G ninja ninja \
+    && apk del .ownership-check \
+    && apk add --no-cache chromium curl font-dejavu font-liberation font-noto-cjk mariadb-client openjdk25-jre-headless procps \
+    && install-php-extensions bcmath exif gd imagick intl pcntl pdo_mysql soap sodium zip \
     && setcap -r /usr/local/bin/frankenphp
+
+COPY --from=upstream /usr/local/etc/php/conf.d/invoiceninja.ini /usr/local/etc/php/conf.d/invoiceninja.ini
+COPY --from=upstream /etc/frankenphp/Caddyfile /etc/frankenphp/Caddyfile
+COPY --from=upstream /usr/local/bin/init.sh /usr/local/bin/init.sh
+COPY --from=upstream --chown=999:999 /app/ /app/
+COPY --from=saxon /opt/saxon/ /opt/saxon/
+
+RUN --mount=type=bind,source=invoice-ninja/saxon-java.patch,target=/tmp/saxon-java.patch <<'SH'
+set -eu
+apk add --no-cache --virtual .invoice-build-deps patch
+patch --batch --forward --fuzz=0 -p1 -d /app -i /tmp/saxon-java.patch
+php -l /app/app/Services/EDocument/Standards/Validation/XsltDocumentValidator.php
+apk del .invoice-build-deps
+grep -Fq 'if [ "$(dpkg --print-architecture)" = "arm64" ]; then' /usr/local/bin/init.sh
+sed -i '/^export SNAPPDF_CHROMIUM_PATH=/,/^fi$/c\export SNAPPDF_CHROMIUM_PATH=${SNAPPDF_CHROMIUM_PATH:-/usr/bin/chromium}' \
+    /usr/local/bin/init.sh
+ln -s /app/storage /var/www/html/storage
+chown -R 999:999 /config /data
+SH
+
+WORKDIR /app
 USER 999:999
+EXPOSE 8000
+ENTRYPOINT ["/usr/local/bin/init.sh"]
+CMD ["frankenphp", "php-cli", "artisan", "octane:frankenphp"]
