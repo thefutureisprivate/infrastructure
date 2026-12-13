@@ -48,7 +48,9 @@ env:
 jobs:
   build:
     runs-on: "ubuntu-26.04"
-    timeout-minutes: 40
+    timeout-minutes: >-
+      ${{ inputs.target == 'paperless' && 270 ||
+      (inputs.target == 'alloy' || inputs.target == 'mariadb') && 75 || 40 }}
     outputs:
       artifact-id: "${{ steps.upload.outputs.artifact-id }}"
       image-sha256: "${{ steps.image-hash.outputs.sha256 }}"

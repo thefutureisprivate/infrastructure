@@ -1,15 +1,76 @@
-FROM docker.io/library/golang:1.27.5-alpine3.24@sha256:b06f2e2c1335c73a9a528db388690cf5190e2d93d1352bfe962ddd2cfc21b968 AS gosu
-WORKDIR /src
-RUN wget -qO /tmp/gosu.tgz https://codeload.github.com/tianon/gosu/tar.gz/refs/tags/1.20 \
-    && echo '207a2045e890d3ca3326027c5f585733085960b401a49dbc00e3bb628c054cf8  /tmp/gosu.tgz' | sha256sum -c - \
-    && tar -xzf /tmp/gosu.tgz --strip-components=1 \
-    && CGO_ENABLED=0 GOTOOLCHAIN=local go build -mod=readonly -trimpath -ldflags '-s -w' -o /output/gosu .
+FROM docker.io/library/mariadb:13.1.2@sha256:396c449ce655b679f6abca2ecbcf7c2dfe1df233b3f22d83f2db17d5fcd1006c AS upstream
+RUN --network=none printf '%s\n' "$MARIADB_VERSION" | sed -nE 's/^[0-9]+:([0-9]+\.[0-9]+\.[0-9]+)\+.*$/\1/p' > /mariadb-release \
+    && test -s /mariadb-release
 
-FROM docker.io/library/mariadb:13.1.2@sha256:396c449ce655b679f6abca2ecbcf7c2dfe1df233b3f22d83f2db17d5fcd1006c
+FROM docker.io/library/alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc AS alpine
 USER 0:0
-RUN apt-get update \
-    && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --no-install-recommends \
-    && rm -rf /var/lib/apt/lists/* \
-    && test "$(id -u mysql):$(id -g mysql)" = '999:999'
-COPY --from=gosu /output/gosu /usr/local/bin/gosu
+RUN apk upgrade --no-cache
+
+FROM alpine AS build
+RUN apk add --no-cache bison build-base cmake curl fmt-dev gnupg libaio-dev libarchive-dev libevent-dev \
+    linux-headers ninja openssl-dev pcre2-dev readline-dev xz-dev zlib-dev zstd-dev
+COPY --from=upstream /mariadb-release /tmp/mariadb-release
+WORKDIR /src
+RUN <<'SH'
+set -eu
+read -r version </tmp/mariadb-release
+archive="mariadb-$version.tar.gz"
+source="https://archive.mariadb.org/mariadb-$version/source/$archive"
+curl -fsSLo "/tmp/$archive" "$source"
+curl -fsSLo /tmp/source.asc "$source.asc"
+curl -fsSLo /tmp/publisher.pgp https://mariadb.org/mariadb_release_signing_key.pgp
+signer=177F4010FE56CA3336300305F1656F24C74CD1D8
+gpg --batch --import /tmp/publisher.pgp
+gpg --batch --export "$signer" >/tmp/mariadb-keyring.gpg
+test -s /tmp/mariadb-keyring.gpg
+gpgv --keyring /tmp/mariadb-keyring.gpg /tmp/source.asc "/tmp/$archive"
+tar -xf "/tmp/$archive" --strip-components=1
+rm "/tmp/$archive"
+SH
+
+RUN --network=none <<'SH'
+set -eu
+# musl declares fallocate in fcntl.h and keeps the Linux flag definitions separate.
+redo_log=storage/innobase/log/log0log.cc
+if ! grep -Fq '<linux/falloc.h>' "$redo_log"; then
+    sed -i '/^# include <fcntl.h> \/\* fallocate(2) \*\/$/a\# include <linux/falloc.h>' "$redo_log"
+    grep -Fq '<linux/falloc.h>' "$redo_log"
+fi
+export CFLAGS='-O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2'
+export CXXFLAGS="$CFLAGS"
+cmake -S . -B /build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr/local \
+    -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DCMAKE_EXE_LINKER_FLAGS='-pie -Wl,-z,relro,-z,now' \
+    -DCMAKE_SHARED_LINKER_FLAGS='-Wl,-z,relro,-z,now' \
+    -DINSTALL_LAYOUT=STANDALONE -DMYSQL_DATADIR=/var/lib/mysql \
+    -DMYSQL_UNIX_ADDR=/run/mysqld/mysqld.sock -DSYSCONFDIR=/etc \
+    -DWITH_LIBFMT=system -DWITH_LIBARCHIVE=system -DWITH_PCRE=system -DWITH_SSL=system -DWITH_ZLIB=system \
+    -DWITH_SYSTEMD=no -DWITH_WSREP=OFF -DWITH_UNIT_TESTS=OFF -DWITH_MARIABACKUP=ON \
+    -DPLUGIN_COLUMNSTORE=NO -DPLUGIN_ROCKSDB=NO -DPLUGIN_MROONGA=NO -DPLUGIN_CONNECT=NO \
+    -DPLUGIN_SPIDER=NO -DPLUGIN_VIDEX=NO -DPLUGIN_AUTH_GSSAPI=NO -DSKIP_TESTS=ON
+cmake --build /build --parallel 6
+DESTDIR=/output cmake --install /build --strip
+rm -rf /output/usr/local/include /output/usr/local/man /output/usr/local/mysql-test
+find /output/usr/local/lib -name '*.a' -delete
+SH
+RUN --network=none rm -rf /output/usr/local/mariadb-test
+
+FROM alpine
+RUN apk add --no-cache bash coreutils findutils gzip libaio libarchive libedit libevent libgcc libstdc++ \
+       openssl pcre2 readline su-exec tzdata xz zstd \
+    && owned=$(find / -xdev -gid 999 -print -quit) && test -z "$owned" \
+    && sed -i 's/^ping:x:999:$/mysql:x:999:/' /etc/group \
+    && adduser -S -D -H -u 999 -G mysql -h /var/lib/mysql mysql \
+    && ln -s /sbin/su-exec /usr/local/bin/gosu \
+    && install -d -o mysql -g mysql /var/lib/mysql /run/mysqld \
+    && install -d /docker-entrypoint-initdb.d /etc/my.cnf.d \
+    && printf '[client-server]\nsocket=/run/mysqld/mysqld.sock\n[mariadbd]\ndatadir=/var/lib/mysql\nskip-name-resolve\n!includedir /etc/my.cnf.d\n' > /etc/my.cnf
+COPY --from=build /output/usr/local/ /usr/local/
+COPY --from=upstream /usr/local/bin/docker-entrypoint.sh /usr/local/bin/healthcheck.sh /usr/local/bin/
+# The standalone server is built without the Galera bootstrap option.
+RUN --network=none sed -i 's/ --wsrep_on=OFF//' /usr/local/bin/docker-entrypoint.sh
+ENV PATH=/usr/local/scripts:$PATH
 USER 999:999
+VOLUME ["/var/lib/mysql"]
+EXPOSE 3306
+ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]
+CMD ["mariadbd"]

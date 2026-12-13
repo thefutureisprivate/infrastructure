@@ -1,6 +1,73 @@
 FROM ghcr.io/paperless-ngx/paperless-ngx:3.6.0@sha256:1b19c2776eac9188d3ce2dde9795ef97260c190ba8ad5abf77a3f8a74e2125d0 AS upstream
 
-FROM docker.io/library/python:3.14.11-alpine3.25@sha256:fc403c2c50f4565c87acd31ec1c134cd3bbd7819a35f3018307515d7ed1f6c86
+FROM docker.io/library/python:3.14.11-alpine3.25@sha256:fc403c2c50f4565c87acd31ec1c134cd3bbd7819a35f3018307515d7ed1f6c86 AS python
+RUN apk upgrade --no-cache
+
+FROM python AS torch
+RUN apk add --no-cache bash build-base cmake git linux-headers ninja openblas-dev pkgconf
+WORKDIR /src/torch
+COPY --from=upstream /usr/local/lib/python3.14/site-packages/torch/version.py /tmp/upstream-torch-version.py
+RUN <<'SH'
+set -eu
+revision=$(sed -nE "s/^git_version = '([0-9a-f]{40})'$/\1/p" /tmp/upstream-torch-version.py)
+test -n "$revision"
+git init --quiet .
+git -c http.version=HTTP/1.1 -c transfer.fsckObjects=true fetch --quiet --depth=1 --no-tags \
+    https://github.com/pytorch/pytorch.git "$revision"
+test "$(git rev-parse 'FETCH_HEAD^{commit}')" = "$revision"
+git checkout --quiet --detach "$revision"
+SH
+RUN <<'SH'
+set -eu
+# PyTorch's CMake checks every submodule, even for the CPU-only wheel.
+# Retry transient fetch errors without discarding modules already fetched.
+for attempt in 1 2 3; do
+    if git -c http.version=HTTP/1.1 -c transfer.fsckObjects=true submodule update --init --recursive --depth=1 --jobs 4; then
+        exit 0
+    fi
+done
+exit 1
+SH
+RUN <<'SH'
+set -eu
+version=$(sed -nE "s/^__version__ = '([0-9]+\.[0-9]+\.[0-9]+)\+cpu'$/\1/p" /tmp/upstream-torch-version.py)
+test -n "$version"
+# Match musl's __assert_fail declaration while preserving the release assertions.
+sed -i '/exactly how it is in glibc/,/^#endif \/\/ __SYCL_DEVICE_ONLY__/ {
+    s/unsigned int line,/int line,/
+    s/const char\* function) noexcept/const char* function)/
+}' torch/headeronly/macros/Macros.h
+export PYTORCH_BUILD_VERSION="$version+cpu" PYTORCH_BUILD_NUMBER=1 MAX_JOBS=6 BLAS=OpenBLAS
+export BUILD_TEST=0 USE_CUDA=0 USE_ROCM=0 USE_XPU=0 USE_VULKAN=0 USE_DISTRIBUTED=0 USE_KINETO=0
+export USE_MKLDNN=0 USE_NNPACK=0 USE_PYTORCH_QNNPACK=0 USE_XNNPACK=0 USE_FBGEMM=0
+python3 -m pip wheel --verbose --no-cache-dir --no-deps --wheel-dir /wheels .
+SH
+
+FROM python AS vector
+RUN apk add --no-cache build-base curl gettext git jq sqlite-dev
+WORKDIR /src/sqlite-vec
+RUN --mount=type=bind,from=upstream,source=/usr/local/lib/python3.14/site-packages,target=/tmp/upstream-site <<'SH'
+set -eu
+set -- /tmp/upstream-site/sqlite_vec-*.dist-info
+test "$#" -eq 1
+metadata=$1
+version=$(sed -nE 's/^Version: ([0-9]+\.[0-9]+\.[0-9]+)\+(paperless\.[0-9]+)$/\1-\2/p' "$metadata/METADATA")
+test -n "$version"
+git init --quiet .
+git -c transfer.fsckObjects=true fetch --quiet --no-tags --depth=1 https://github.com/stumpylog/sqlite-vec.git "refs/tags/v$version"
+tag=$(git rev-parse FETCH_HEAD)
+revision=$(git rev-parse 'FETCH_HEAD^{commit}')
+curl -fsSLo /tmp/tag.json "https://api.github.com/repos/stumpylog/sqlite-vec/git/tags/$tag"
+jq -e --arg tag "v$version" --arg revision "$revision" '
+    .tag == $tag and .object.sha == $revision and .verification.verified' /tmp/tag.json >/dev/null
+git checkout --quiet --detach "$revision"
+make loadable
+install -Dm0755 dist/vec0.so /output/sqlite_vec/vec0.so
+install -m0644 /tmp/upstream-site/sqlite_vec/__init__.py /output/sqlite_vec/__init__.py
+install -Dm0644 "$metadata/METADATA" "/output/${metadata##*/}/METADATA"
+SH
+
+FROM python
 LABEL org.opencontainers.image.licenses="GPL-3.0-only"
 USER 0:0
 ENV S6_BEHAVIOUR_IF_STAGE2_FAILS=2 \
@@ -13,10 +80,9 @@ ENV S6_BEHAVIOUR_IF_STAGE2_FAILS=2 \
     PNGX_CONTAINERIZED=1 \
     UV_PYTHON_DOWNLOADS=never
 
-RUN apk upgrade --no-cache \
-    && apk add --no-cache bash coreutils curl file font-liberation fontconfig gcompat gettext ghostscript gnupg \
+RUN apk add --no-cache bash coreutils curl file font-liberation fontconfig gettext ghostscript gnupg \
        jbig2dec jbig2enc libgomp libmagic libpq libstdc++ libxml2 libxslt mariadb-client mariadb-connector-c \
-       pngquant poppler-utils postgresql17-client qpdf s6-overlay tesseract-ocr tesseract-ocr-data-deu \
+       openblas pngquant poppler-utils postgresql17-client qpdf s6-overlay tesseract-ocr tesseract-ocr-data-deu \
        tesseract-ocr-data-eng tesseract-ocr-data-osd tzdata unpaper \
     && ln -s /bin/bash /usr/bin/bash \
     && addgroup -S -g 1000 paperless \
@@ -51,10 +117,10 @@ LANGUAGES
 chmod 0755 /etc/s6-overlay/s6-rc.d/init-tesseract-langs/run
 SH
 
-RUN --mount=type=bind,from=upstream,source=/usr/local/lib/python3.14/site-packages,target=/tmp/upstream-site <<'SH'
+RUN --mount=type=bind,from=torch,source=/wheels,target=/tmp/native-wheels <<'SH'
 set -eu
 apk add --no-cache --virtual .paperless-build-deps build-base cargo libffi-dev libjpeg-turbo-dev \
-    libpq-dev libxml2-dev libxslt-dev mariadb-connector-c-dev openssl-dev patchelf pkgconf qpdf-dev \
+    libpq-dev libxml2-dev libxslt-dev mariadb-connector-c-dev openssl-dev pkgconf qpdf-dev \
     uv zlib-dev
 
 # Keep the native dependencies on the pinned upstream lockfile.
@@ -79,33 +145,14 @@ nltk==3.10.4 --hash=sha256:769ba5413f265b7d3e87cd163cc28efa01e29eeef8bb6080bc907
 oauthlib==4.0.1 --hash=sha256:498a298876e996301950a5b053d12c31628bb7b895db03666430c69ce182eb61
 REQUIREMENTS
 uv pip install --system --no-cache --no-deps --require-hashes -r /tmp/security-requirements.txt
-
-# Reuse the pinned CPU wheel and sqlite-vec build that Paperless supplies.
-# On x86-64, use musl's 64-bit file, resolver and thread functions for the GNU aliases.
-test "$(uname -m)" = x86_64
-site=/usr/local/lib/python3.14/site-packages
-cp -a /tmp/upstream-site/torch /tmp/upstream-site/torchgen /tmp/upstream-site/functorch \
-    /tmp/upstream-site/torch-*.dist-info /tmp/upstream-site/sqlite_vec \
-    /tmp/upstream-site/sqlite_vec-*.dist-info "$site/"
-ln -sf /usr/lib/libgomp.so.1 "$site/torch/lib/libgomp.so.1"
-test -f "$site/torch/_C.cpython-314-x86_64-linux-gnu.so"
-for module in "$site/torch/"*.cpython-314-x86_64-linux-gnu.so; do
-    ln -s "${module##*/}" "${module%.cpython-314-x86_64-linux-gnu.so}.so"
-done
-cat >/tmp/torch-symbols <<'SYMBOLS'
-fcntl64 fcntl
-__res_init res_init
-__pthread_key_create pthread_key_create
-SYMBOLS
-for library in libc10.so libtorch_cpu.so libtorch_python.so; do
-    patchelf --rename-dynamic-symbols /tmp/torch-symbols "$site/torch/lib/$library"
-done
+uv pip install --system --no-cache --no-deps /tmp/native-wheels/torch-*.whl
 
 python3 -m pip uninstall -y pip
 rm -rf /usr/local/lib/python3.14/ensurepip
-rm /tmp/alpine-requirements.txt /tmp/security-requirements.txt /tmp/torch-symbols
+rm /tmp/alpine-requirements.txt /tmp/security-requirements.txt
 apk del .paperless-build-deps
 SH
+COPY --from=vector /output/ /usr/local/lib/python3.14/site-packages/
 
 # Alpine's s6-overlay otherwise tries to rewrite legacy bundles at startup.
 RUN --network=none <<'SH'
@@ -123,7 +170,6 @@ chmod 0755 /var/cache/fontconfig
 fc-cache -rs
 SH
 
-ENV LD_PRELOAD=/lib/libgcompat.so.0
 USER 1000:1000
 VOLUME ["/usr/src/paperless/data", "/usr/src/paperless/media", "/usr/src/paperless/consume", "/usr/src/paperless/export"]
 EXPOSE 8000
