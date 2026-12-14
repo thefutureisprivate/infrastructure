@@ -22,6 +22,12 @@ name: "Build and publish one container release"
         required: true
       version-image:
         type: "string"
+      build-key:
+        type: "string"
+      allocator-digest:
+        type: "string"
+      pr-build:
+        type: "string"
       qualified-build:
         description: "Outputs from the build that already qualified the shared allocator archive"
         type: "string"
@@ -32,6 +38,9 @@ permissions:
 jobs:
   build:
     if: "inputs.qualified-build == ''"
+    permissions:
+      contents: "read"
+      actions: "read"
     uses: "./.github/workflows/container-image.yml"
     with:
       target: "${{ inputs.target }}"
@@ -41,6 +50,9 @@ jobs:
       allocator-sha256: "${{ inputs.allocator-sha256 }}"
       series: "${{ inputs.series }}"
       version-image: "${{ inputs.version-image }}"
+      build-key: "${{ inputs.build-key }}"
+      allocator-digest: "${{ inputs.allocator-digest }}"
+      pr-build: "${{ inputs.pr-build }}"
       upload: true
 
   refresh-scan:
