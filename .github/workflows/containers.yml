@@ -2,7 +2,8 @@
 name: "Hardened container builds"
 
 "on":
-  pull_request: {}
+  pull_request:
+    types: [opened, synchronize, reopened]
   push:
     branches: ["main"]
     paths:
@@ -11,6 +12,7 @@ name: "Hardened container builds"
       - ".github/workflows/containers.yml"
       - ".github/workflows/container-builds.yml"
       - ".github/workflows/container-image.yml"
+      - ".github/workflows/actions.lock"
   schedule:
     - cron: "23 4 * * *"
   workflow_dispatch: {}
@@ -20,7 +22,7 @@ permissions:
 
 concurrency:
   group: "container-builds-${{ github.ref }}"
-  cancel-in-progress: false
+  cancel-in-progress: "${{ github.event_name == 'pull_request' }}"
 
 jobs:
   aggregate_checks:
@@ -28,100 +30,60 @@ jobs:
     runs-on: "ubuntu-26.04"
     timeout-minutes: 5
     steps:
-      - uses: "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1" # v7.0.1
+      - uses: "actions/checkout@v7.0.1"
         with:
           persist-credentials: false
       - run: "python3 -B containers/test-aggregate-vulnerabilities.py"
+      - run: "python3 -B containers/test-builds.py"
 
   plan:
     name: "Select container builds"
     runs-on: "ubuntu-26.04"
-    timeout-minutes: 5
+    timeout-minutes: 15
+    permissions:
+      contents: "read"
+      actions: "read"
     outputs:
       allocator: "${{ steps.select.outputs.allocator }}"
+      allocator-spec: "${{ steps.select.outputs.allocator-spec }}"
+      allocator-digest: "${{ steps.select.outputs.allocator-digest }}"
       releases: "${{ steps.select.outputs.releases }}"
-      allocator-releases: "${{ steps.select.outputs.allocator_releases }}"
+      allocator-releases: "${{ steps.select.outputs.allocator-releases }}"
+      rescan: "${{ steps.select.outputs.rescan }}"
     steps:
-      - name: "Check out the PR merge commit and its parents"
-        if: "github.event_name == 'pull_request'"
-        uses: "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1" # v7.0.1
+      - name: "Check out the source and its parents"
+        uses: "actions/checkout@v7.0.1"
         with:
           fetch-depth: 2
           persist-credentials: false
 
-      - name: "Select affected images and their shared allocator"
+      - name: "Install registry tooling"
+        run: |
+          apt_sources=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources
+                       -o Dir::Etc::sourceparts=- -o Acquire::Retries=3)
+          sudo apt-get "${apt_sources[@]}" update
+          sudo apt-get "${apt_sources[@]}" install -y --no-install-recommends skopeo
+
+      - name: "Compare PR inputs with the base or release inputs with GHCR"
         id: "select"
         env:
-          IMAGES: >-
-            [
-              {"image":"alloy","series":"1","version-image":"docker.io/grafana/alloy"},
-              {"image":"certbot","context":"containers/certbot","series":"5","version-image":"docker.io/certbot/certbot"},
-              {"image":"clickhouse","series":"26","version-image":"docker.io/clickhouse/clickhouse-server"},
-              {"image":"crowdsec","allocator":true,"series":"1","version-image":"docker.io/crowdsecurity/crowdsec","inputs":["containers/common/fetch-go-release"]},
-              {"image":"emdash","context":"containers/emdash","series":"1"},
-              {"image":"grafana","allocator":true,"series":"13","version-image":"docker.io/grafana/grafana"},
-              {"image":"home-assistant","series":"2026.12","version-image":"ghcr.io/home-assistant/home-assistant","inputs":["containers/common/upgrade-alpine"]},
-              {"image":"invoice-ninja","series":"5","version-image":"docker.io/invoiceninja/invoiceninja-octane",
-               "inputs":["containers/common/upgrade-alpine"]},
-              {"image":"jellyfin","series":"12","version-image":"ghcr.io/jellyfin/jellyfin"},
-              {"image":"kanidm","series":"1.12","version-image":"docker.io/kanidm/server"},
-              {"image":"kanidm-radius","series":"1.12","version-image":"docker.io/kanidm/radius"},
-              {"image":"kanidm-tools","series":"1.12","version-image":"docker.io/kanidm/tools"},
-              {"image":"loki","allocator":true,"series":"3","version-image":"docker.io/grafana/loki"},
-              {"image":"mariadb","series":"13.1","version-image":"docker.io/library/mariadb"},
-              {"image":"matter","series":"1","version-image":"ghcr.io/matter-js/matterjs-server"},
-              {"image":"mosquitto","allocator":true,"series":"2","version-image":"docker.io/library/eclipse-mosquitto"},
-              {"image":"nginx","series":"1","version-image":"docker.io/library/nginx","inputs":["containers/common/check-elf"]},
-              {"image":"paperless","series":"3","version-image":"ghcr.io/paperless-ngx/paperless-ngx"},
-              {"image":"stalwart","allocator":true,"series":"1","version-image":"docker.io/stalwartlabs/stalwart"},
-              {"image":"step-ca","allocator":true,"series":"0.30","version-image":"docker.io/smallstep/step-ca","inputs":["containers/common/fetch-go-release"]},
-              {"image":"swetrix-api","series":"5","version-image":"docker.io/swetrix/swetrix-api"},
-              {"image":"swetrix-frontend","series":"5","version-image":"docker.io/swetrix/swetrix-fe"},
-              {"image":"temurin","allocator":true,"series":"25","version-image":"docker.io/library/eclipse-temurin"},
-              {"image":"valkey","allocator":true,"series":"9","version-image":"docker.io/valkey/valkey"}
-            ]
-        run: |
-          set -euo pipefail
-          paths='[]'
-          if [[ $GITHUB_EVENT_NAME == pull_request ]]; then
-            # Compare the tree actually built with its base. Include both paths of a rename.
-            paths=$(git diff --name-only --no-renames -z HEAD^1 HEAD | jq -Rs 'split("\u0000")')
-          fi
-
-          plan=$(jq -ce --argjson paths "$paths" --arg event "$GITHUB_EVENT_NAME" '
-            def touched($prefix): any($paths[]; startswith($prefix));
-            def changed($path): any($paths[]; . == $path);
-            def shared:
-              $event != "pull_request" or touched(".github/actions/scan-image/") or
-              changed(".github/workflows/containers.yml") or changed(".github/workflows/container-image.yml") or
-              changed("containers/smoke-test") or changed("containers/check-vulnerabilities") or
-              changed("containers/aggregate-vulnerabilities.py");
-            def context_changed: changed("containers/.dockerignore") or changed("containers/.containerignore");
-            def allocator_changed:
-              touched("containers/hardened-malloc/") or changed("containers/common/check-elf") or
-              changed("containers/common/grapheneos-allowed-signers");
-            def publisher_changed: changed(".github/workflows/container-builds.yml");
-            def affected:
-              shared or publisher_changed or touched("containers/" + .image + "/") or
-              ((has("context") | not) and context_changed) or
-              (.allocator and allocator_changed) or any(.inputs[]?; changed(.));
-
-            map(select(affected) | del(.inputs)) as $selected |
-            {
-              allocator: (shared or publisher_changed or context_changed or allocator_changed or any($selected[]; .allocator)),
-              releases: ($selected | map(select(.allocator | not))),
-              allocator_releases: ($selected | map(select(.allocator)))
-            }
-          ' <<<"$IMAGES")
-          jq -r 'to_entries[] | "\(.key)=\(.value | @json)"' <<<"$plan" >>"$GITHUB_OUTPUT"
+          GH_TOKEN: "${{ github.token }}"
+        run: "python3 -B containers/plan-builds.py"
 
   allocator:
     name: "Qualify the shared hardened_malloc artifact"
     needs: "plan"
     if: "needs.plan.outputs.allocator == 'true'"
+    permissions:
+      contents: "read"
+      actions: "read"
     uses: "./.github/workflows/container-image.yml"
     with:
       target: "hardened-malloc"
+      series: "${{ fromJSON(needs.plan.outputs.allocator-spec).series }}"
+      allocator-tag: "${{ fromJSON(needs.plan.outputs.allocator-spec).tag }}"
+      build-key: "${{ fromJSON(needs.plan.outputs.allocator-spec).key }}"
+      pr-build: "${{ toJSON(fromJSON(needs.plan.outputs.allocator-spec).candidate) }}"
       upload: true
 
   allocator_publish:
@@ -132,6 +94,7 @@ jobs:
       && github.ref == 'refs/heads/main' }}
     permissions:
       contents: "read"
+      actions: "read"
       attestations: "write"
       packages: "write"
       id-token: "write"
@@ -150,6 +113,7 @@ jobs:
       && github.ref == 'refs/heads/main' }}
     permissions:
       contents: "read"
+      actions: "read"
       attestations: "write"
       packages: "write"
       id-token: "write"
@@ -161,19 +125,24 @@ jobs:
     uses: "./.github/workflows/container-builds.yml"
     with:
       target: "${{ matrix.image }}"
+      build-key: "${{ matrix.key }}"
       context: "${{ matrix.context || 'containers' }}"
       series: "${{ matrix.series }}"
       version-image: "${{ matrix.version-image || '' }}"
+      pr-build: "${{ toJSON(matrix.candidate) }}"
 
   allocator_release:
     name: "Allocator release / ${{ matrix.image }}"
     needs: ["plan", "allocator"]
     if: >-
-      ${{ needs.plan.outputs.allocator-releases != '[]'
+      ${{ !cancelled() && needs.plan.result == 'success'
+      && (needs.allocator.result == 'success' || needs.plan.outputs.allocator-digest != '')
+      && needs.plan.outputs.allocator-releases != '[]'
       && github.event_name != 'pull_request' && github.repository == 'thefutureisprivate/infrastructure'
       && github.ref == 'refs/heads/main' }}
     permissions:
       contents: "read"
+      actions: "read"
       attestations: "write"
       packages: "write"
       id-token: "write"
@@ -185,11 +154,14 @@ jobs:
     uses: "./.github/workflows/container-builds.yml"
     with:
       target: "${{ matrix.image }}"
+      build-key: "${{ matrix.key }}"
       allocator: true
+      allocator-digest: "${{ needs.plan.outputs.allocator-digest }}"
       allocator-artifact-id: "${{ needs.allocator.outputs.artifact-id }}"
       allocator-sha256: "${{ needs.allocator.outputs.image-sha256 }}"
       series: "${{ matrix.series }}"
       version-image: "${{ matrix.version-image || '' }}"
+      pr-build: "${{ toJSON(matrix.candidate) }}"
 
   release_checks:
     name: "Release checks / ${{ matrix.image }}"
@@ -198,6 +170,9 @@ jobs:
       ${{ needs.plan.outputs.releases != '[]'
       && (github.event_name == 'pull_request' || github.repository != 'thefutureisprivate/infrastructure'
       || github.ref != 'refs/heads/main') }}
+    permissions:
+      contents: "read"
+      actions: "read"
     strategy:
       fail-fast: false
       max-parallel: 8
@@ -206,17 +181,25 @@ jobs:
     uses: "./.github/workflows/container-image.yml"
     with:
       target: "${{ matrix.image }}"
+      build-key: "${{ matrix.key }}"
       context: "${{ matrix.context || 'containers' }}"
       series: "${{ matrix.series }}"
       version-image: "${{ matrix.version-image || '' }}"
+      pr-build: "${{ toJSON(matrix.candidate) }}"
+      upload: "${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}"
 
   allocator_release_checks:
     name: "Allocator release checks / ${{ matrix.image }}"
     needs: ["plan", "allocator"]
     if: >-
-      ${{ needs.plan.outputs.allocator-releases != '[]'
+      ${{ !cancelled() && needs.plan.result == 'success'
+      && (needs.allocator.result == 'success' || needs.plan.outputs.allocator-digest != '')
+      && needs.plan.outputs.allocator-releases != '[]'
       && (github.event_name == 'pull_request' || github.repository != 'thefutureisprivate/infrastructure'
       || github.ref != 'refs/heads/main') }}
+    permissions:
+      contents: "read"
+      actions: "read"
     strategy:
       fail-fast: false
       max-parallel: 8
@@ -225,11 +208,15 @@ jobs:
     uses: "./.github/workflows/container-image.yml"
     with:
       target: "${{ matrix.image }}"
+      build-key: "${{ matrix.key }}"
       allocator: true
+      allocator-digest: "${{ needs.plan.outputs.allocator-digest }}"
       allocator-artifact-id: "${{ needs.allocator.outputs.artifact-id }}"
       allocator-sha256: "${{ needs.allocator.outputs.image-sha256 }}"
       series: "${{ matrix.series }}"
       version-image: "${{ matrix.version-image || '' }}"
+      pr-build: "${{ toJSON(matrix.candidate) }}"
+      upload: "${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}"
 
   container_ci:
     name: "Container CI"
@@ -262,11 +249,52 @@ jobs:
                 else error("Unsuccessful or missing checks: \($failed | join(", "))") end
             '
 
+  rescan:
+    name: "Scan published / ${{ matrix.image }}"
+    needs: "plan"
+    if: "needs.plan.outputs.rescan != '[]'"
+    strategy:
+      fail-fast: false
+      max-parallel: 8
+      matrix:
+        include: "${{ fromJSON(needs.plan.outputs.rescan) }}"
+    runs-on: "ubuntu-26.04"
+    timeout-minutes: 30
+    steps:
+      - uses: "actions/checkout@v7.0.1"
+        with:
+          persist-credentials: false
+
+      - name: "Fetch the unchanged release by digest"
+        env:
+          TARGET: "${{ matrix.image }}"
+          DIGEST: "${{ matrix.digest }}"
+        run: |
+          set -euo pipefail
+          [[ $DIGEST =~ ^sha256:[a-f0-9]{64}$ ]]
+          apt_sources=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources
+                       -o Dir::Etc::sourceparts=- -o Acquire::Retries=3)
+          sudo apt-get "${apt_sources[@]}" update
+          sudo apt-get "${apt_sources[@]}" install -y --no-install-recommends skopeo
+          skopeo copy --preserve-digests --retry-times 3 \
+            "docker://ghcr.io/$GITHUB_REPOSITORY/$TARGET@$DIGEST" oci-archive:image.tar
+
+      - name: "Refresh both vulnerability reports"
+        uses: "$/.github/actions/scan-image"
+        with:
+          report-name: "${{ matrix.image }}-vulnerability-reports-${{ github.run_attempt }}"
+          allow-empty-trivy: "${{ matrix.image == 'hardened-malloc' }}"
+
   code_scanning:
     name: "Import the complete container vulnerability snapshot"
-    needs: ["aggregate_checks", "plan", "allocator", "allocator_publish", "release", "allocator_release"]
+    needs: ["aggregate_checks", "plan", "allocator", "allocator_publish", "release", "allocator_release", "rescan"]
     if: >-
-      ${{ success() && github.event_name != 'pull_request'
+      ${{ !cancelled() && !failure() && github.event_name != 'pull_request'
+      && needs.plan.result == 'success' && needs.aggregate_checks.result == 'success'
+      && (needs.plan.outputs.allocator == 'false' || needs.allocator_publish.result == 'success')
+      && (needs.plan.outputs.releases == '[]' || needs.release.result == 'success')
+      && (needs.plan.outputs.allocator-releases == '[]' || needs.allocator_release.result == 'success')
+      && (needs.plan.outputs.rescan == '[]' || needs.rescan.result == 'success')
       && github.repository == 'thefutureisprivate/infrastructure' && github.ref == 'refs/heads/main' }}
     runs-on: "ubuntu-26.04"
     timeout-minutes: 15
@@ -275,12 +303,12 @@ jobs:
       security-events: "write"
     steps:
       - name: "Check out the aggregator"
-        uses: "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1" # v7.0.1
+        uses: "actions/checkout@v7.0.1"
         with:
           persist-credentials: false
 
       - name: "Fetch verified aliases from the GitHub Advisory Database"
-        uses: "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1" # v7.0.1
+        uses: "actions/checkout@v7.0.1"
         with:
           repository: "github/advisory-database"
           path: "advisory-database"
@@ -297,38 +325,13 @@ jobs:
 
       - name: "Resolve all published image digests"
         env:
-          RELEASES: "${{ needs.plan.outputs.releases }}"
-          ALLOCATOR_RELEASES: "${{ needs.plan.outputs.allocator-releases }}"
-          ALLOCATOR_SERIES: "${{ needs.allocator.outputs.release-series }}"
+          PLAN: "${{ toJSON(needs.plan.outputs) }}"
         run: |
           set -euo pipefail
-          plan=$(jq -ern --argjson releases "$RELEASES" --argjson allocator "$ALLOCATOR_RELEASES" \
-            --arg series "$ALLOCATOR_SERIES" '
-            $releases + $allocator + [{image:"hardened-malloc",series:$series}] |
-            if all(.[]; (.image | test("^[a-z0-9][a-z0-9-]*$")) and
-                        (.series | test("^[0-9]+(\\.[0-9]+)*$"))) and
-               (length == (map(.image) | unique | length))
-            then .[] | [.image,.series] | @tsv else error("Invalid release plan") end
-          ')
-          while IFS=$'\t' read -r target series; do
-            registry="docker://ghcr.io/$GITHUB_REPOSITORY/$target"
-            digest=$(skopeo inspect --raw "$registry:$series" | sha256sum | cut -d' ' -f1)
-            digest="sha256:$digest"
-            skopeo inspect --config "$registry@$digest" |
-              jq -e --arg revision "$GITHUB_SHA" --arg target "$target" --arg series "$series" \
-                --arg run "$GITHUB_RUN_NUMBER" '
-                .config.Labels |
-                  .["io.napiany.build-target"] == $target and
-                  .["io.napiany.release-series"] == $series and
-                  .["io.napiany.build-run-number"] == $run and
-                  .["org.opencontainers.image.revision"] == $revision' >/dev/null
-            printf '%s\t%s\n' "$target" "$digest"
-          done <<<"$plan" >"$RUNNER_TEMP/published-images.tsv"
-          jq -Rn '[inputs | split("\t") | {key:.[0],value:.[1]}] | from_entries' \
-            <"$RUNNER_TEMP/published-images.tsv" >"$RUNNER_TEMP/published-images.json"
+          python3 -B containers/plan-builds.py verify >"$RUNNER_TEMP/published-images.json"
 
       - name: "Download the vulnerability reports from this run"
-        uses: "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333" # v8.0.2
+        uses: "actions/download-artifact@v8.0.2"
         with:
           pattern: "*-vulnerability-reports-*"
           path: "${{ runner.temp }}/container-scan-reports"
@@ -340,7 +343,7 @@ jobs:
             advisory-database/advisories/github-reviewed "$RUNNER_TEMP/container-vulnerabilities.sarif"
 
       - name: "Retain the aggregate and its published digest inventory"
-        uses: "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9" # v7.0.2
+        uses: "actions/upload-artifact@v7.0.2"
         with:
           name: "container-vulnerability-snapshot-${{ github.run_attempt }}"
           path: |

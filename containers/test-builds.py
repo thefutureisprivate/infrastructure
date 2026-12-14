@@ -1,0 +1,170 @@
+"""Regression tests for incremental builds, PR handoff and complete snapshots."""
+
+import hashlib
+import importlib
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+
+planner = importlib.import_module("plan-builds")
+reuse = importlib.import_module("reuse-image")
+TAG = "a" * 40
+SERIES = "2026121000"
+DIGEST = "sha256:" + "b" * 64
+CATALOG = json.loads(Path(planner.CATALOG).read_text())
+ALLOCATOR = planner.ALLOCATOR
+
+
+def builds(plan):
+    names = {r["image"] for r in plan["releases"] + plan["allocator-releases"]}
+    if plan["allocator"]:
+        names.add(ALLOCATOR)
+    return names
+
+
+class SelectionTest(unittest.TestCase):
+    def setUp(self):
+        self.files = planner.tree("HEAD")
+        self.base = planner.inventory(self.files, CATALOG, TAG, SERIES)
+        self.consumers = {spec["image"] for spec in CATALOG if spec.get("allocator")}
+
+    def change(self, path):
+        return planner.inventory({**self.files, path: "modified"}, CATALOG, TAG, SERIES)
+
+    def test_clickhouse_only_on_pr_and_merge(self):
+        images = self.change("containers/clickhouse/Containerfile")
+        self.assertEqual(builds(planner.plan(images, self.base)), {"clickhouse"})
+        with patch.object(planner, "published", lambda spec: DIGEST if spec == self.base[spec["image"]] else None):
+            release = planner.plan(images)
+        self.assertEqual(builds(release), {"clickhouse"})
+        self.assertEqual({r["image"] for r in release["rescan"]}, images.keys() - {"clickhouse"})
+
+    def test_no_op_and_unpublished_changes(self):
+        self.assertFalse(builds(planner.plan(self.change("containers/SECURITY.md"), self.base)))
+        with patch.object(planner, "published", return_value=DIGEST):
+            scheduled = planner.plan(self.base)
+        self.assertFalse(builds(scheduled))
+        self.assertEqual(len(scheduled["rescan"]), len(self.base))
+        with patch.object(planner, "published", lambda spec: None if spec["image"] == "paperless" else DIGEST):
+            self.assertEqual(builds(planner.plan(self.base)), {"paperless"})
+
+    def test_shared_and_targeted_inputs(self):
+        cases = {
+            "containers/common/upgrade-alpine": {"home-assistant", "invoice-ninja"},
+            "containers/common/fetch-go-release": {"crowdsec", "step-ca"},
+            "containers/common/check-elf": {ALLOCATOR, "nginx"} | self.consumers,
+            ".github/workflows/actions.lock": set(self.base),
+            "containers/.dockerignore": self.base.keys() - {"certbot", "emdash"},
+            "containers/hardened-malloc/select-release": {ALLOCATOR} | self.consumers,
+        }
+        with patch.object(planner, "published", return_value=DIGEST):
+            for path, names in cases.items():
+                with self.subTest(path=path):
+                    self.assertEqual(builds(planner.plan(self.change(path), self.base)), names)
+
+    def test_allocator_tag_and_consumer_only(self):
+        newer = planner.inventory(self.files, CATALOG, "c" * 40, SERIES)
+        self.assertEqual(builds(planner.plan(newer, self.base)), {ALLOCATOR} | self.consumers)
+        with patch.object(planner, "published", return_value=DIGEST):
+            selected = planner.plan(self.change("containers/valkey/Containerfile"), self.base)
+        self.assertEqual(builds(selected), {"valkey"})
+        self.assertEqual(selected["allocator-digest"], DIGEST)
+
+    def test_series_change_is_local_to_image(self):
+        catalog = [dict(s, series=s["series"] + ".999") if s["image"] == "paperless" else s for s in CATALOG]
+        updated = planner.inventory(self.files, catalog, TAG, SERIES)
+        self.assertEqual(builds(planner.plan(updated, self.base)), {"paperless"})
+
+    def test_snapshot_requires_full_inventory_and_exact_releases(self):
+        with patch.object(planner, "published", lambda spec: None if spec["image"] == "clickhouse" else DIGEST):
+            selected = planner.plan(self.base)
+        labels = {"io.napiany.build-inputs": self.base["clickhouse"]["key"],
+                  "io.napiany.build-run-number": "45", "org.opencontainers.image.revision": "main-sha"}
+        with patch.object(planner, "inspect", return_value={"Digest": DIGEST, "Labels": labels}):
+            self.assertEqual(planner.verify(selected, CATALOG, "main-sha", "45").keys(), self.base.keys())
+            with self.assertRaisesRegex(ValueError, "does not match"):
+                planner.verify(selected, CATALOG, "main-sha", "46")
+            selected["rescan"][0]["digest"] = "sha256:" + "1" * 64
+            with self.assertRaisesRegex(ValueError, "Tag changed"):
+                planner.verify(selected, CATALOG, "main-sha", "45")
+            selected["rescan"].pop()
+            with self.assertRaisesRegex(ValueError, "Incomplete"):
+                planner.verify(selected, CATALOG, "main-sha", "45")
+
+
+class HandoffTest(unittest.TestCase):
+    def setUp(self):
+        repo = {"full_name": planner.REPOSITORY}
+        self.pr = {"merged_at": "today", "merge_commit_sha": "main", "number": 23,
+                   "base": {"ref": "main"}, "head": {"repo": repo, "sha": "head"}}
+        self.run = {"event": "pull_request", "conclusion": "success", "head_sha": "head",
+                    "head_repository": repo, "path": ".github/workflows/containers.yml",
+                    "id": 13, "run_number": 10, "run_attempt": 2, "referenced_workflows": [{
+                        "ref": "refs/pull/23/merge", "sha": "tested",
+                        "path": f"{planner.REPOSITORY}/.github/workflows/container-image.yml@tested"}]}
+        self.artifact = {"name": "paperless-oci-2", "id": 33, "expired": False, "digest": DIGEST}
+
+    def lookup(self, tree_id="tree"):
+        responses = [[self.pr], {"workflow_runs": [self.run]}, self.run,
+                     {"tree": {"sha": "tree"}}, {"artifacts": [self.artifact]}]
+        with patch.object(planner, "api", side_effect=responses):
+            return planner.candidates("main", tree_id)
+
+    def test_only_exact_successful_merge_tree(self):
+        self.assertEqual(self.lookup()["paperless"], {
+            "id": 33, "run": 13, "number": 10, "attempt": 2, "revision": "tested"})
+        self.assertFalse(self.lookup("different"))
+        self.run["conclusion"] = "failure"
+        self.assertFalse(self.lookup())
+        self.run["conclusion"] = "success"
+        self.run["referenced_workflows"][0]["ref"] = "refs/pull/42/merge"
+        self.assertFalse(self.lookup())
+
+    def test_pr_update_excludes_changed_recipe_and_requires_the_same_producer(self):
+        new = {"containers/clickhouse/Containerfile": "changed"}
+        eligible = planner.reusable_targets(new, {}, CATALOG)
+        self.assertIn("paperless", eligible)
+        self.assertNotIn("clickhouse", eligible)
+        for path in ("containers/hardened-malloc/select-release", ".github/workflows/container-image.yml",
+                     "containers/plan-builds.py", "containers/images.json"):
+            self.assertFalse(planner.reusable_targets({path: "changed"}, {}, CATALOG))
+
+    def test_no_forks_or_stale_artifacts(self):
+        for change in ({"expired": True}, {"name": "paperless-oci-1"}, {"digest": None}):
+            with patch.dict(self.artifact, change):
+                self.assertFalse(self.lookup())
+        self.pr["head"]["repo"] = {"full_name": "fork/infrastructure"}
+        self.assertFalse(self.lookup())
+
+    def test_relabel_only_changes_metadata(self):
+        with tempfile.TemporaryDirectory() as folder:
+            layout = Path(folder)
+            blobs = layout / "blobs" / "sha256"
+            blobs.mkdir(parents=True)
+
+            def write(data):
+                data = json.dumps(data).encode()
+                digest = hashlib.sha256(data).hexdigest()
+                (blobs / digest).write_bytes(data)
+                return {"digest": "sha256:" + digest, "size": len(data)}
+
+            def read(ref):
+                return json.loads((blobs / ref["digest"][7:]).read_bytes())
+
+            config = write({"config": {"Labels": {"rev": "pr"}, "User": "1000:1000"}})
+            manifest = write({"config": config, "layers": [{"digest": DIGEST}]})
+            index = layout / "index.json"
+            index.write_text(json.dumps({"manifests": [manifest]}))
+            with self.assertRaises(ValueError):
+                reuse.relabel(layout, {"rev": "other"}, {})
+            reuse.relabel(layout, {"rev": "pr"}, {"rev": "main"})
+            updated = read(json.loads(index.read_bytes())["manifests"][0])
+            self.assertEqual(updated["layers"], read(manifest)["layers"])
+            self.assertEqual(read(updated["config"])["config"], {"Labels": {"rev": "main"}, "User": "1000:1000"})
+
+
+if __name__ == "__main__":
+    unittest.main()
