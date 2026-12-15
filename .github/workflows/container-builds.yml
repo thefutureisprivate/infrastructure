@@ -22,6 +22,12 @@ name: "Build and publish one container release"
         required: true
       version-image:
         type: "string"
+      build-key:
+        type: "string"
+      allocator-digest:
+        type: "string"
+      pr-build:
+        type: "string"
       qualified-build:
         description: "Outputs from the build that already qualified the shared allocator archive"
         type: "string"
@@ -32,6 +38,9 @@ permissions:
 jobs:
   build:
     if: "inputs.qualified-build == ''"
+    permissions:
+      contents: "read"
+      actions: "read"
     uses: "./.github/workflows/container-image.yml"
     with:
       target: "${{ inputs.target }}"
@@ -41,6 +50,9 @@ jobs:
       allocator-sha256: "${{ inputs.allocator-sha256 }}"
       series: "${{ inputs.series }}"
       version-image: "${{ inputs.version-image }}"
+      build-key: "${{ inputs.build-key }}"
+      allocator-digest: "${{ inputs.allocator-digest }}"
+      pr-build: "${{ inputs.pr-build }}"
       upload: true
 
   refresh-scan:
@@ -59,12 +71,12 @@ jobs:
       run-attempt: "${{ steps.scan-attempt.outputs.run-attempt }}"
     steps:
       - name: "Check out the repository"
-        uses: "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1" # v7.0.1
+        uses: "actions/checkout@v7.0.1"
         with:
           persist-credentials: false
 
       - name: "Download the immutable archive from this image's build"
-        uses: "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333" # v8.0.2
+        uses: "actions/download-artifact@v8.0.2"
         with:
           artifact-ids: "${{ fromJSON(env.QUALIFIED_BUILD).artifact-id }}"
 
@@ -77,7 +89,7 @@ jobs:
           printf '%s  image.tar\n' "$IMAGE_SHA256" | sha256sum --check --strict
 
       - name: "Scan the image with Trivy and Grype"
-        uses: "./.github/actions/scan-image"
+        uses: "$/.github/actions/scan-image"
         with:
           report-name: "${{ inputs.target }}-vulnerability-reports-${{ github.run_attempt }}"
           trivy-cache: "false"
@@ -125,7 +137,7 @@ jobs:
           fi
 
       - name: "Download the immutable archive from this image's build"
-        uses: "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333" # v8.0.2
+        uses: "actions/download-artifact@v8.0.2"
         with:
           artifact-ids: "${{ fromJSON(env.QUALIFIED_BUILD).artifact-id }}"
 
@@ -138,7 +150,7 @@ jobs:
           sudo apt-get "${apt_sources[@]}" install -y --no-install-recommends skopeo
 
       - name: "Install Cosign"
-        uses: "sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab" # v4.1.4
+        uses: "sigstore/cosign-installer@v4.1.4"
         with:
           cosign-release: "v3.1.6"
 
@@ -183,7 +195,7 @@ jobs:
           printf 'image=%s\ndigest=%s\n' "$image" "$digest" >>"$GITHUB_OUTPUT"
 
       - name: "Attest build provenance for the staged digest"
-        uses: "actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6" # v4.2.2
+        uses: "actions/attest@v4.2.2"
         env:
           HOME: "${{ runner.temp }}/registry-home"
         with:
@@ -193,7 +205,7 @@ jobs:
           create-storage-record: false
 
       - name: "Attest the SPDX SBOM for the staged digest"
-        uses: "actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6" # v4.2.2
+        uses: "actions/attest@v4.2.2"
         env:
           HOME: "${{ runner.temp }}/registry-home"
         with:
