@@ -65,7 +65,8 @@ jobs:
           sudo apt-get "${apt_sources[@]}" install -y --no-install-recommends skopeo
 
       - name: "Install rootless Podman for Alpine update checks"
-        if: "${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}"
+        if: "${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+          && github.repository == 'thefutureisprivate/infrastructure' }}"
         run: |
           apt_sources=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources
                        -o Dir::Etc::sourceparts=- -o Acquire::Retries=3)

@@ -1,7 +1,9 @@
 """Regression tests for incremental builds, PR handoff and complete snapshots."""
 
+from contextlib import redirect_stdout
 import hashlib
 import importlib
+import io
 import json
 from pathlib import Path
 import tempfile
@@ -46,11 +48,41 @@ class SelectionTest(unittest.TestCase):
     def test_no_op_and_unpublished_changes(self):
         self.assertFalse(builds(planner.plan(self.change("containers/SECURITY.md"), self.base)))
         with patch.object(planner, "published", return_value=DIGEST):
-            scheduled = planner.plan(self.base)
-        self.assertFalse(builds(scheduled))
-        self.assertEqual(len(scheduled["rescan"]), len(self.base))
+            release = planner.plan(self.base)
+        self.assertFalse(builds(release))
+        self.assertEqual(len(release["rescan"]), len(self.base))
         with patch.object(planner, "published", lambda spec: None if spec["image"] == "paperless" else DIGEST):
             self.assertEqual(builds(planner.plan(self.base)), {"paperless"})
+
+    def test_daily_run_rebuilds_all_images_without_reusing_layers(self):
+        with tempfile.TemporaryDirectory() as folder:
+            output = Path(folder) / "outputs"
+            env = {
+                "GITHUB_EVENT_NAME": "schedule",
+                "GITHUB_REF": "refs/heads/main",
+                "GITHUB_REPOSITORY": planner.REPOSITORY,
+                "GITHUB_OUTPUT": str(output),
+            }
+            with patch.dict(planner.os.environ, env), patch.object(
+                    planner.subprocess, "check_output", return_value=f"{TAG} {SERIES}"), patch.object(
+                    planner, "tree", return_value=self.files), patch.object(
+                    planner, "published") as published, patch.object(
+                    planner, "candidates") as candidates, patch.object(
+                    planner.apk_refresh, "probe_image") as probe, redirect_stdout(io.StringIO()):
+                planner.main()
+            result = {}
+            for line in output.read_text().splitlines():
+                name, value = line.split("=", 1)
+                result[name] = value if name == "allocator-digest" else json.loads(value)
+
+        self.assertEqual(builds(result), set(self.base))
+        self.assertEqual(result["rescan"], [])
+        self.assertEqual(result["allocator-digest"], "")
+        self.assertTrue(all("candidate" not in build for build in
+                            [result["allocator-spec"], *result["releases"], *result["allocator-releases"]]))
+        published.assert_not_called()
+        candidates.assert_not_called()
+        probe.assert_not_called()
 
     def test_shared_and_targeted_inputs(self):
         cases = {

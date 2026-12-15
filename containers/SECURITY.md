@@ -45,16 +45,17 @@ and allocator layers. It updates the release labels, repeats the smoke test
 and both scans, and generates a new SBOM. Only the main publication job can
 attest, sign and advance a release tag.
 
-Pushes to main, scheduled checks and manual runs compare each series with
-GHCR. Missing or outdated images are built or promoted from a matching PR.
-Unchanged images are scanned again by digest. A complete snapshot includes
-both groups. This also catches missed releases after an interrupted run.
+The scheduled run at 04:23 UTC rebuilds every published image, including the
+shared allocator, from its recipe and pinned inputs without the build cache.
+Every image goes through the usual qualification, scanning and signing before
+its release tag can advance.
+
+Pushes to main and manual runs compare each series with GHCR. Missing or
+outdated images are built or promoted from a matching PR. Unchanged images
+are scanned again by digest. A complete snapshot includes both groups.
 
 Each Alpine build records its installed APK package versions and official
-stable repositories in its image metadata. The daily and manual workflows
-compare that inventory with signed Alpine indexes using APK. If an installed
-package has a newer version, the workflow rebuilds that image from its recipe
-and applies the usual qualification, scanning and signing. A repository change
-for an unrelated package leaves the image on the digest-based rescan path.
-The check covers runtime packages. Dependabot still updates pinned build
-inputs, and embedded runtimes and language packages follow their own pins.
+stable repositories in its image metadata. A manual run also compares that
+inventory with signed Alpine indexes and rebuilds images with available
+runtime package upgrades. Dependabot still proposes updates to pinned build
+inputs. Embedded runtimes and application libraries follow their own pins.

@@ -91,10 +91,12 @@ def published(image, probe=None):
     return None
 
 
-def plan(images, base=None, probe=None):
+def plan(images, base=None, probe=None, *, rebuild_all=False):
     """On releases, the registry is the checkpoint even after a partial or superseded run."""
     unchanged = {}
-    if base is None:
+    if rebuild_all:
+        selected = set(images)
+    elif base is None:
         def lookup(image):
             return published(image, probe) if probe else published(image)
 
@@ -247,10 +249,10 @@ def main():
             specs = json.loads(subprocess.check_output(["git", "show", f"HEAD^1:{CATALOG}"]))
             base = inventory(parent, specs, tag, series)
     probe = None
-    if release and event in {"schedule", "workflow_dispatch"}:
+    if release and event == "workflow_dispatch":
         probe = apk_refresh.probe_image()
         subprocess.run(["podman", "pull", "--retry", "3", probe], check=True, timeout=120)
-    result = plan(images, base, probe)
+    result = plan(images, base, probe, rebuild_all=release and event == "schedule")
     if ((release and event == "push") or event == "pull_request") and (
             result["allocator"] or result["releases"] or result["allocator-releases"]):
         tree_id = subprocess.check_output(["git", "rev-parse", "HEAD^{tree}"], text=True).strip()
