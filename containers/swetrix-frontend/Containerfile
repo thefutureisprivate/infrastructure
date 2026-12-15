@@ -1,13 +1,29 @@
 # ARG ALLOCATOR_IMAGE=localhost/infrastructure-hardened-malloc:build
 # FROM ${ALLOCATOR_IMAGE} AS allocator
-FROM docker.io/swetrix/swetrix-fe:v5.5.4@sha256:29edb8211782bf6a4487d09b460861fbf740d12520920b2e608b7d990e2eb4ed
+FROM docker.io/swetrix/swetrix-fe:v5.5.4@sha256:29edb8211782bf6a4487d09b460861fbf740d12520920b2e608b7d990e2eb4ed AS upstream
 USER 0:0
-RUN apk upgrade --no-cache
 WORKDIR /app
 COPY swetrix-frontend/fix-oidc-popup.cjs /tmp/fix-oidc-popup.cjs
-RUN node /tmp/fix-oidc-popup.cjs \
-    && rm -rf /usr/local/lib/node_modules/npm \
-    && rm -f /tmp/fix-oidc-popup.cjs /usr/local/bin/npm /usr/local/bin/npx
+# The runtime serves the prebuilt bundle and does not need esbuild.
+RUN --network=none node /tmp/fix-oidc-popup.cjs \
+    && rm -rf node_modules/esbuild node_modules/@esbuild \
+    && rm -f node_modules/.bin/esbuild \
+    && esbuild_path=$(find /app/node_modules \( -path '*/node_modules/esbuild' \
+        -o -path '*/node_modules/@esbuild' -o -path '*/node_modules/.bin/esbuild' \) -print -quit) \
+    && test -z "$esbuild_path"
+
+FROM docker.io/library/node:26-alpine3.25@sha256:86e5f875d14818ce8131f24a3e8936c20694140045b8f03b645e60534852424e AS node
+FROM docker.io/library/alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
+RUN apk add --no-cache ca-certificates libatomic libstdc++ \
+    && apk upgrade --no-cache \
+    && addgroup -S -g 1000 node \
+    && adduser -S -D -u 1000 -G node node
+WORKDIR /app
+COPY --from=node /usr/local/bin/node /usr/local/bin/node
+COPY --from=upstream /app/package.json /app/start.cjs ./
+COPY --from=upstream /app/build/ ./build/
+COPY --from=upstream /app/public/ ./public/
+COPY --from=upstream /app/node_modules/ ./node_modules/
 # gVisor rejects MADV_DONTNEED_LOCKED used by hardened_malloc.
 # COPY --from=allocator /output/libhardened_malloc.so /usr/local/lib/
 # ENV LD_PRELOAD=/usr/local/lib/libhardened_malloc.so
