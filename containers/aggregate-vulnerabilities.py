@@ -24,6 +24,7 @@ TARGET = r"[a-z0-9][a-z0-9-]*"
 ARTIFACT = re.compile(rf"({TARGET})-vulnerability-reports-([1-9][0-9]*)")
 CVE = re.compile(r"CVE-[0-9]{4}-[0-9]{4,}", re.IGNORECASE)
 GHSA = re.compile(r"GHSA(?:-[23456789cfghjmpqrvwx]{4}){3}", re.IGNORECASE)
+GO = re.compile(r"GO-[0-9]{4}-[0-9]{4,}", re.IGNORECASE)
 
 
 def load(path):
@@ -31,15 +32,15 @@ def load(path):
 
 
 def normalize(identifier):
-    if CVE.fullmatch(identifier):
+    if CVE.fullmatch(identifier) or GO.fullmatch(identifier):
         return identifier.upper()
     if GHSA.fullmatch(identifier):
         return "GHSA-" + identifier[5:].lower()
     return identifier
 
 
-def advisory_data(directory):
-    """Use only the alias field of active, GitHub-reviewed OSV records."""
+def advisory_data(directory, go_index=None):
+    """Use alias fields from reviewed GitHub advisories and the official Go database."""
     groups = {}
     descriptions = {}
 
@@ -49,6 +50,13 @@ def advisory_data(directory):
             groups[identifier] = groups[groups[identifier]]
             identifier = groups[identifier]
         return identifier
+
+    def add_alias(identifier, alias):
+        if CVE.fullmatch(alias) or GHSA.fullmatch(alias):
+            first = representative(identifier)
+            second = representative(normalize(alias))
+            # The normalized order prefers CVE, then GHSA, then GO.
+            groups[max(first, second)] = min(first, second)
 
     records = sorted(directory.rglob("GHSA-*.json"))
     if not records:
@@ -61,11 +69,18 @@ def advisory_data(directory):
         identifier = normalize(identifier)
         descriptions[identifier] = record.get("details") or record.get("summary") or ""
         for alias in record.get("aliases", []):
-            if CVE.fullmatch(alias) or GHSA.fullmatch(alias):
-                first = representative(identifier)
-                second = representative(normalize(alias))
-                # CVE sorts before GHSA and both are already case-normalized.
-                groups[max(first, second)] = min(first, second)
+            add_alias(identifier, alias)
+
+    if go_index is not None:
+        go_records = load(go_index)
+        if not isinstance(go_records, list) or not go_records:
+            raise ValueError("No Go advisory records are available")
+        for record in go_records:
+            identifier = record["id"]
+            if not GO.fullmatch(identifier):
+                raise ValueError("Invalid Go advisory identifier")
+            for alias in strings(record.get("aliases", [])):
+                add_alias(normalize(identifier), alias)
 
     canonical = {identifier: representative(identifier) for identifier in groups}
     for identifier, description in sorted(descriptions.copy().items()):
@@ -83,6 +98,25 @@ class Finding:
     fixes: tuple
     description: str
     urls: tuple
+    oracle_mysql_on_mariadb: bool = False
+
+
+def oracle_mysql_on_mariadb(entry, package):
+    # Syft can follow this compatibility link and assign the Oracle MySQL CPE
+    # to the MariaDB client. Keep genuine MariaDB and independent MySQL matches.
+    locations = package.get("locations", [])
+    return (
+        entry.get("namespace") == "nvd:cpe"
+        and "Oracle MySQL" in (entry.get("description") or "")
+        and package.get("type") == "binary"
+        and package.get("name") == "mysql"
+        and (package.get("purl") or "").startswith("pkg:generic/mysql@")
+        and bool(package.get("cpes"))
+        and all(isinstance(cpe, str) and cpe.startswith("cpe:2.3:a:oracle:mysql:") for cpe in package["cpes"])
+        and bool(locations)
+        and all(location.get("path") == "/usr/local/bin/mariadb"
+                and location.get("accessPath") == "/usr/local/bin/mysql" for location in locations)
+    )
 
 
 def text_value(value):
@@ -136,6 +170,7 @@ def read_findings(scanner, report, allow_empty):
             text_value(entry["severity"]), strings(entry["fix"].get("versions") or []),
             entry.get("description") or "",
             (entry.get("dataSource") or "", *strings(entry.get("urls") or [])),
+            oracle_mysql_on_mariadb(entry, package),
         )
 
 
@@ -233,6 +268,8 @@ def render(vulnerabilities, descriptions):
             url = f"https://nvd.nist.gov/vuln/detail/{identifier}"
         elif GHSA.fullmatch(identifier):
             url = f"https://github.com/advisories/{identifier}"
+        elif GO.fullmatch(identifier):
+            url = f"https://pkg.go.dev/vuln/{identifier}"
         else:
             url = vulnerability.url
 
@@ -294,12 +331,14 @@ def render(vulnerabilities, descriptions):
     }
 
 
-def aggregate(directory, images, advisories):
-    canonical, descriptions = advisory_data(advisories)
+def aggregate(directory, images, advisories, go_index=None):
+    canonical, descriptions = advisory_data(advisories, go_index)
     vulnerabilities = defaultdict(Vulnerability)
     for target, digest, findings in snapshot(directory, images):
         for scanner, entries in findings.items():
             for finding in entries:
+                if target == "mariadb" and finding.oracle_mysql_on_mariadb:
+                    continue
                 identifier = normalize(finding.identifier)
                 vulnerabilities[canonical.get(identifier, identifier)].add(target, digest, scanner, finding)
     return render(vulnerabilities, descriptions)
@@ -316,13 +355,14 @@ def main():
     report.add_argument("images", type=Path)
     report.add_argument("advisories", type=Path)
     report.add_argument("output", type=Path)
+    report.add_argument("--go-index", type=Path)
     args = parser.parse_args()
     try:
         if args.command == "receipt":
             output, _ = reports(Path.cwd(), args.digest, args.allow_empty_trivy == "true")
             Path("image-scan.json").write_text(json.dumps(output) + "\n", encoding="utf-8")
         else:
-            output = aggregate(args.artifacts, load(args.images), args.advisories)
+            output = aggregate(args.artifacts, load(args.images), args.advisories, args.go_index)
             args.output.write_text(json.dumps(output, ensure_ascii=False) + "\n", encoding="utf-8")
             print(f"Aggregated {len(output['runs'][0]['results'])} unique vulnerabilities.")
     except (OSError, ValueError, TypeError, KeyError, AttributeError) as error:

@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+import subprocess
 from unittest.mock import patch
 
 
@@ -93,6 +94,58 @@ class SelectionTest(unittest.TestCase):
             selected["rescan"].pop()
             with self.assertRaisesRegex(ValueError, "Incomplete"):
                 planner.verify(selected, CATALOG, "main-sha", "45")
+
+
+class AlpineRefreshTest(unittest.TestCase):
+    def make_inventory(self, root):
+        for path, data in {
+            "etc/apk/repositories": "# stable\nhttp://cdn.alpinelinux.org/v3.25/main\n"
+                                    "@extra https://dl-cdn.alpinelinux.org/alpine/v3.25/community\n"
+                                    "https://example.net/v3.25/main\n",
+            "lib/apk/db/installed": "C:Q1ZnBnBbh18PoQFtCiO2J4K4Cemv4=\nP:busybox\nV:1.0-r0\n"
+                                    "A:x86_64\nS:1\nI:1\nF:bin\n\n",
+        }.items():
+            file = root / path
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text(data)
+        return planner.apk_refresh.record(root)
+
+    def test_checks_only_official_signed_repositories(self):
+        with tempfile.TemporaryDirectory() as folder:
+            inventory = self.make_inventory(Path(folder))
+        apk = subprocess.CompletedProcess([], 0, "Installed: Available:\nbusybox-1.0-r0 < 1.1-r0\n", "")
+        with patch.object(planner.apk_refresh.subprocess, "run", return_value=apk) as run:
+            self.assertEqual(["busybox-1.0-r0 < 1.1-r0"], planner.apk_refresh.available_updates(inventory, "probe"))
+        self.assertIn("https://cdn.alpinelinux.org/v3.25/main", run.call_args.args[0])
+        self.assertIn("https://dl-cdn.alpinelinux.org/alpine/v3.25/community", run.call_args.args[0])
+        self.assertNotIn("https://example.net/v3.25/main", run.call_args.args[0])
+        self.assertNotIn("F:bin", run.call_args.kwargs["input"])
+        apk.returncode = 1
+        apk.stderr = "BAD signature"
+        with patch.object(planner.apk_refresh.subprocess, "run", return_value=apk):
+            with self.assertRaisesRegex(RuntimeError, "BAD signature"):
+                planner.apk_refresh.available_updates(inventory, "probe")
+
+    def test_only_stale_alpine_targets_rebuild(self):
+        selection = SelectionTest()
+        selection.setUp()
+
+        def registry(image):
+            labels = {"io.napiany.build-inputs": image["key"]}
+            if image["image"] in {"nginx", "grafana"}:
+                labels[planner.apk_refresh.LABEL] = image["image"]
+            return {"Digest": DIGEST, "Labels": labels}
+
+        def updates(label, probe):
+            return ["openssl"] if label == "grafana" else []
+
+        with patch.object(planner, "inspect", side_effect=registry), patch.object(
+                planner.apk_refresh, "available_updates", side_effect=updates):
+            self.assertFalse(builds(planner.plan(selection.base)))
+            plan = planner.plan(selection.base, probe="probe")
+            self.assertEqual({"grafana"}, builds(plan))
+            self.assertEqual(DIGEST, plan["allocator-digest"])
+            self.assertEqual(selection.base.keys() - {"grafana"}, {r["image"] for r in plan["rescan"]})
 
 
 class HandoffTest(unittest.TestCase):

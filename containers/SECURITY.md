@@ -17,11 +17,14 @@ has two valid reports from the matching image. When a vulnerability disappears
 from every image, the next complete report can close its alert. When a scan or
 build fails, the workflow leaves the previous snapshot in GitHub.
 
-The GitHub-reviewed Advisory Database supplies CVE and GHSA aliases. Verified
-aliases share one canonical identifier, with CVE preferred when available.
+The GitHub-reviewed Advisory Database and the official Go vulnerability
+database supply aliases. Verified CVE, GHSA, and Go aliases share one
+canonical identifier, with CVE preferred when available.
 The identifier determines the alert fingerprint. The digest and package details
 record what was affected in the latest snapshot. Use the raw JSON artifacts for
-full scanner evidence.
+full scanner evidence. The aggregate excludes the Grype Oracle MySQL matches
+identified by MariaDB’s `mysql` compatibility link. MariaDB advisories
+and findings on independent MySQL binaries remain in scope.
 
 ## When images rebuild
 
@@ -47,5 +50,11 @@ GHCR. Missing or outdated images are built or promoted from a matching PR.
 Unchanged images are scanned again by digest. A complete snapshot includes
 both groups. This also catches missed releases after an interrupted run.
 
-Package repositories used by commands such as `apk upgrade` are not tracked
-inputs. To pick up those updates, change the relevant recipe or base digest.
+Each Alpine build records its installed APK package versions and official
+stable repositories in its image metadata. The daily and manual workflows
+compare that inventory with signed Alpine indexes using APK. If an installed
+package has a newer version, the workflow rebuilds that image from its recipe
+and applies the usual qualification, scanning and signing. A repository change
+for an unrelated package leaves the image on the digest-based rescan path.
+The check covers runtime packages. Dependabot still updates pinned build
+inputs, and embedded runtimes and language packages follow their own pins.

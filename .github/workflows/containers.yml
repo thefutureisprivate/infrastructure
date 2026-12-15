@@ -64,6 +64,13 @@ jobs:
           sudo apt-get "${apt_sources[@]}" update
           sudo apt-get "${apt_sources[@]}" install -y --no-install-recommends skopeo
 
+      - name: "Install rootless Podman for Alpine update checks"
+        if: "${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}"
+        run: |
+          apt_sources=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources
+                       -o Dir::Etc::sourceparts=- -o Acquire::Retries=3)
+          sudo apt-get "${apt_sources[@]}" install -y --no-install-recommends podman uidmap slirp4netns
+
       - name: "Compare PR inputs with the base or release inputs with GHCR"
         id: "select"
         env:
@@ -338,9 +345,13 @@ jobs:
 
       - name: "Verify complete coverage and generate one SARIF report"
         run: |
+          set -euo pipefail
+          curl --retry 3 --connect-timeout 10 --max-time 60 --fail --silent --show-error \
+            https://vuln.go.dev/index/vulns.json -o "$RUNNER_TEMP/go-vulnerabilities.json"
           python3 containers/aggregate-vulnerabilities.py aggregate \
             "$RUNNER_TEMP/container-scan-reports" "$RUNNER_TEMP/published-images.json" \
-            advisory-database/advisories/github-reviewed "$RUNNER_TEMP/container-vulnerabilities.sarif"
+            advisory-database/advisories/github-reviewed "$RUNNER_TEMP/container-vulnerabilities.sarif" \
+            --go-index "$RUNNER_TEMP/go-vulnerabilities.json"
 
       - name: "Retain the aggregate and its published digest inventory"
         uses: "actions/upload-artifact@v7.0.2"

@@ -4,6 +4,7 @@
 !common/fetch-go-release
 !common/grapheneos-allowed-signers
 !common/upgrade-alpine
+!common/patch-swetrix.cjs
 !hardened-malloc/
 !hardened-malloc/select-release
 !invoice-ninja/
@@ -18,3 +19,8 @@
 !nginx/nginx.conf
 !swetrix-frontend/
 !swetrix-frontend/fix-oidc-popup.cjs
+!swetrix-frontend/package.json
+!swetrix-frontend/package-lock.json
+!swetrix-api/
+!swetrix-api/package.json
+!swetrix-api/package-lock.json
