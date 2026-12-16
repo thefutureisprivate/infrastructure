@@ -1,4 +1,4 @@
-FROM docker.io/kanidm/tools:1.12.3@sha256:f910baf277fa46f39f005b1c7bf601929a069054c2e81e7545e78ea59879357d
+FROM docker.io/kanidm/tools:1.12.4@sha256:230db50c0567e77b4c2258e1a8e9e98d6e5dacf38e0759003056754074bf0bfa
 USER 0:0
 # Tumbleweed mirrors can briefly serve metadata from different snapshots.
 RUN <<'SH'
