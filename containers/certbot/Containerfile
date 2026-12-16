@@ -1,4 +1,4 @@
-FROM docker.io/certbot/certbot:v5.11.0@sha256:4f127fb6dd85678252f90895a50ff724508d0623f159c8c846fb4203a012b430 AS upstream
+FROM docker.io/certbot/certbot:v5.12.0@sha256:dcbbd3a80e18b7f36b2c901ccacf48902a6403feab191f8cc9807a106bd0b52c AS upstream
 FROM docker.io/library/python:3.14.11-alpine3.25@sha256:fc403c2c50f4565c87acd31ec1c134cd3bbd7819a35f3018307515d7ed1f6c86
 WORKDIR /opt/certbot
 COPY --from=upstream /opt/certbot/ /opt/certbot/
