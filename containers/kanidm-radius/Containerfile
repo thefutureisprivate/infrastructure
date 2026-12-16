@@ -1,4 +1,4 @@
-FROM docker.io/kanidm/radius:1.12.3@sha256:e1f5bdeea99259aad3d31280cffa4c89b56f85ac8633f5d52dbd239ee6d392e2
+FROM docker.io/kanidm/radius:1.12.4@sha256:4a9d839b4e82c998cd7f3b78ad7cb1b852c15e41f38f037ef76323a7f64a6d23
 USER 0:0
 # Tumbleweed mirrors can briefly serve metadata from different snapshots.
 RUN <<'SH'
