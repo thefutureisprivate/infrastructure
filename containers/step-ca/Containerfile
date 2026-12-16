@@ -14,15 +14,10 @@ RUN sh /tmp/fetch-go-release /upstream/step-ca github.com/smallstep/certificates
     && test "${UPSTREAM_VERSION:-${version#v}}" = "${version#v}" \
     && sh /tmp/fetch-go-release /upstream/step github.com/smallstep/cli /src/cli > /src/cli.version \
     && sh /tmp/fetch-go-release /upstream/step-kms-plugin github.com/smallstep/step-kms-plugin /src/step-kms-plugin > /src/step-kms-plugin.version
-# These dependencies are linked into the Go executables and survive an APK upgrade.
-RUN set -eu; \
-    set -- github.com/go-jose/go-jose/v3@v3.0.5 github.com/go-jose/go-jose/v4@v4.1.6 golang.org/x/net@v0.62.0 \
-        google.golang.org/grpc@v1.83.2; \
-    for package in certificates cli; do \
-        (cd "/src/$package" && go get "$@" github.com/jackc/pgx/v5@v5.9.0 \
-            github.com/klauspost/compress@v1.20.2); \
-    done; \
-    cd /src/step-kms-plugin && go get "$@"
+# The bundled KMS plugin still needs these dependency updates.
+RUN cd /src/step-kms-plugin \
+    && go get github.com/go-jose/go-jose/v3@v3.0.5 github.com/go-jose/go-jose/v4@v4.1.6 \
+        golang.org/x/net@v0.62.0 google.golang.org/grpc@v1.83.2
 RUN cd /src/certificates \
     && version=$(cat /src/certificates.version) \
     && go build -mod=readonly -trimpath -ldflags "-s -w -X main.Version=${version#v}" -o /output/step-ca ./cmd/step-ca \
