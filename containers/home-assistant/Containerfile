@@ -1,9 +1,38 @@
 # ARG ALLOCATOR_IMAGE=localhost/infrastructure-hardened-malloc:build
 # FROM ${ALLOCATOR_IMAGE} AS allocator
+FROM docker.io/library/python:3.14.11-alpine3.25@sha256:fc403c2c50f4565c87acd31ec1c134cd3bbd7819a35f3018307515d7ed1f6c86 AS python
 FROM ghcr.io/home-assistant/home-assistant:2026.12.2@sha256:03c0f60f78b6957be16883a996aca11ba3b8bb9cdde4110e6f926a85cdcb2c6d
 USER 0:0
 COPY common/upgrade-alpine /tmp/upgrade-alpine
 RUN sh /tmp/upgrade-alpine && rm /tmp/upgrade-alpine
+# Keep the upstream application and ABI-compatible wheels while updating CPython.
+RUN --mount=type=bind,from=python,source=/usr/local,target=/mnt/python <<'SH'
+set -eu
+set -- $(python3 -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}", sys.version_info.micro)')
+abi=$1
+current=$2
+stdlib=/usr/local/lib/python$abi
+if [ -x "/mnt/python/bin/python$abi" ]; then
+    patch=$(LD_LIBRARY_PATH=/mnt/python/lib PYTHONHOME=/mnt/python "/mnt/python/bin/python$abi" \
+        -c 'import sys; print(sys.version_info.micro)')
+else
+    patch=$current
+fi
+if [ "$patch" -gt "$current" ]; then
+    find "$stdlib" -mindepth 1 -maxdepth 1 ! -name site-packages -exec rm -rf -- {} +
+    for entry in /mnt/python/lib/python"$abi"/*; do
+        case "${entry##*/}" in
+            site-packages) ;;
+            *) cp -a "$entry" "$stdlib/" ;;
+        esac
+    done
+    cp -a "/mnt/python/bin/python$abi" "/mnt/python/bin/python$abi-config" /usr/local/bin/
+    cp -a "/mnt/python/lib/libpython$abi.so.1.0" /mnt/python/lib/libpython3.so /usr/local/lib/
+    rm -rf "/usr/local/include/python$abi"
+    cp -a "/mnt/python/include/python$abi" /usr/local/include/
+fi
+python3 -c 'import sqlite3, ssl, uv'
+SH
 # Build the existing PyAV release against the signed FFmpeg libraries instead
 # of keeping the older private libraries bundled in the upstream wheel.
 RUN <<'PYTHON'

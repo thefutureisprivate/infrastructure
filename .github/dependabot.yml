@@ -28,11 +28,22 @@ updates:
     groups:
       emdash:
         patterns: ["*"]
+  - package-ecosystem: "npm"
+    directories:
+      - "/containers/swetrix-api"
+      - "/containers/swetrix-frontend"
+    schedule:
+      interval: "daily"
+    groups:
+      swetrix-runtime:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
   - package-ecosystem: "docker"
     directories:
       - "/containers/alloy"
       - "/containers/certbot"
       - "/containers/clickhouse"
+      - "/containers/common/apk-probe"
       - "/containers/crowdsec"
       - "/containers/emdash"
       - "/containers/grafana"

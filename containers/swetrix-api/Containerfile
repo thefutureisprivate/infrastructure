@@ -1,3 +1,10 @@
+FROM docker.io/library/node:26-alpine3.25@sha256:86e5f875d14818ce8131f24a3e8936c20694140045b8f03b645e60534852424e AS node
+FROM node AS patches
+WORKDIR /patches
+COPY swetrix-api/package.json swetrix-api/package-lock.json ./
+RUN npm ci --omit=dev --omit=peer --ignore-scripts --no-audit --no-fund \
+    && cp -a /usr/local/lib/node_modules/npm/node_modules/semver /patches/semver
+
 FROM docker.io/swetrix/swetrix-api:v5.5.4@sha256:4444c3445e1d7b233e20371771ed044b335c1d952cd20b8fb2cc984ddedb653d AS upstream
 USER 0:0
 # The API uses the prebuilt JavaScript and musl addons.
@@ -5,7 +12,10 @@ RUN --network=none find /app/node_modules -type f -name '*.node' \
     ! -name '*x64*musl*.node' ! -path '*/linux-x64/*musl*.node' -delete \
     && rm -rf /app/node_modules/typescript \
     && rm -f /app/node_modules/.bin/tsc /app/node_modules/.bin/tsserver
-FROM docker.io/library/node:26-alpine3.25@sha256:86e5f875d14818ce8131f24a3e8936c20694140045b8f03b645e60534852424e AS node
+COPY common/patch-swetrix.cjs /tmp/patch-swetrix.cjs
+RUN --network=none --mount=type=bind,from=patches,source=/patches,target=/patches \
+    node /tmp/patch-swetrix.cjs
+
 FROM docker.io/library/alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
 RUN apk add --no-cache ca-certificates chromium ffmpeg font-dejavu font-liberation font-noto libatomic libstdc++ tzdata \
     && apk upgrade --no-cache

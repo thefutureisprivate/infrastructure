@@ -1,0 +1,9 @@
+{
+  "name": "swetrix-api-runtime-patches",
+  "private": true,
+  "dependencies": {
+    "body-parser": "2.4.0",
+    "engine.io": "6.6.13",
+    "multer": "2.5.0"
+  }
+}

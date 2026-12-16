@@ -1,5 +1,17 @@
 FROM docker.io/kanidm/radius:1.12.3@sha256:e1f5bdeea99259aad3d31280cffa4c89b56f85ac8633f5d52dbd239ee6d392e2
 USER 0:0
-RUN zypper --non-interactive update --no-recommends \
-    && zypper clean --all
+# Tumbleweed mirrors can briefly serve metadata from different snapshots.
+RUN <<'SH'
+set -eu
+sed -i 's|http://download.opensuse.org/|https://download.opensuse.org/|g' /etc/zypp/repos.d/*.repo
+for delay in 0 5 15; do
+    sleep "$delay"
+    if zypper --non-interactive refresh --force \
+        && zypper --non-interactive --no-refresh update --no-recommends; then
+        zypper clean --all
+        exit 0
+    fi
+done
+exit 1
+SH
 USER 497:496
