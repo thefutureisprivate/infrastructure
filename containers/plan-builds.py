@@ -9,6 +9,8 @@ import re
 import subprocess
 import sys
 
+import apk_refresh
+
 
 ALLOCATOR = "hardened-malloc"
 CATALOG = "containers/images.json"
@@ -16,7 +18,7 @@ SHARED = (
     ".github/workflows/containers.yml", ".github/workflows/container-image.yml",
     ".github/workflows/container-builds.yml", ".github/workflows/actions.lock",
     ".github/actions/scan-image/", "containers/smoke-test", "containers/check-vulnerabilities",
-    "containers/aggregate-vulnerabilities.py", "containers/reuse-image.py",
+    "containers/aggregate-vulnerabilities.py", "containers/reuse-image.py", "containers/apk_refresh.py",
 )
 REPOSITORY = "thefutureisprivate/infrastructure"
 
@@ -77,19 +79,29 @@ def inspect(image):
     return info
 
 
-def published(image):
+def published(image, probe=None):
     info = inspect(image)
     if info and info["Labels"].get("io.napiany.build-inputs") == image["key"]:
+        if probe:
+            updates = apk_refresh.available_updates(info["Labels"].get(apk_refresh.LABEL), probe)
+            if updates:
+                print(f"{image['image']}: {len(updates)} Alpine package updates available", file=sys.stderr)
+                return None
         return info["Digest"]
     return None
 
 
-def plan(images, base=None):
+def plan(images, base=None, probe=None, *, rebuild_all=False):
     """On releases, the registry is the checkpoint even after a partial or superseded run."""
     unchanged = {}
-    if base is None:
+    if rebuild_all:
+        selected = set(images)
+    elif base is None:
+        def lookup(image):
+            return published(image, probe) if probe else published(image)
+
         with ThreadPoolExecutor(max_workers=5) as pool:
-            for name, digest in zip(images, pool.map(published, images.values()), strict=True):
+            for name, digest in zip(images, pool.map(lookup, images.values()), strict=True):
                 if digest:
                     unchanged[name] = digest
         selected = images.keys() - unchanged.keys()
@@ -236,7 +248,11 @@ def main():
         if CATALOG in parent:
             specs = json.loads(subprocess.check_output(["git", "show", f"HEAD^1:{CATALOG}"]))
             base = inventory(parent, specs, tag, series)
-    result = plan(images, base)
+    probe = None
+    if release and event == "workflow_dispatch":
+        probe = apk_refresh.probe_image()
+        subprocess.run(["podman", "pull", "--retry", "3", probe], check=True, timeout=120)
+    result = plan(images, base, probe, rebuild_all=release and event == "schedule")
     if ((release and event == "push") or event == "pull_request") and (
             result["allocator"] or result["releases"] or result["allocator-releases"]):
         tree_id = subprocess.check_output(["git", "rev-parse", "HEAD^{tree}"], text=True).strip()

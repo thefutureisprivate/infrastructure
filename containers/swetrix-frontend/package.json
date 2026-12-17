@@ -1,0 +1,11 @@
+{
+  "name": "swetrix-frontend-runtime-patches",
+  "private": true,
+  "dependencies": {
+    "@react-router/express": "8.5.4",
+    "@react-router/node": "8.5.4",
+    "@react-router/serve": "8.5.4",
+    "body-parser": "2.4.0",
+    "react-router": "8.5.4"
+  }
+}

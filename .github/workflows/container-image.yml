@@ -243,6 +243,18 @@ jobs:
           else
             printf 'Building %s from source.\n' "$TARGET" >>"$GITHUB_STEP_SUMMARY"
             podman build "${args[@]}" "$context"
+            apk_state=$(podman unshare bash -ec '
+              root=$(podman image mount "$1")
+              trap '"'"'podman image unmount "$1" >/dev/null'"'"' EXIT
+              python3 -B containers/apk_refresh.py record "$root"
+            ' apk-inventory "$CANDIDATE")
+            if [[ -n $apk_state ]]; then
+              stopped=$(podman create --image-volume=ignore "$CANDIDATE")
+              trap 'podman rm --force "$stopped" >/dev/null' EXIT
+              podman commit --change "LABEL io.napiany.apk-state=$apk_state" "$stopped" "$CANDIDATE"
+              podman rm "$stopped"
+              trap - EXIT
+            fi
           fi
           user=$(podman image inspect --format '{{.Config.User}}' "$CANDIDATE")
           if [[ ! $user =~ ^[1-9][0-9]*:[1-9][0-9]*$ ]]; then

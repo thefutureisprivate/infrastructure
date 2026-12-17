@@ -1,5 +1,12 @@
 # ARG ALLOCATOR_IMAGE=localhost/infrastructure-hardened-malloc:build
 # FROM ${ALLOCATOR_IMAGE} AS allocator
+FROM docker.io/library/node:26-alpine3.25@sha256:86e5f875d14818ce8131f24a3e8936c20694140045b8f03b645e60534852424e AS node
+FROM node AS patches
+WORKDIR /patches
+COPY swetrix-frontend/package.json swetrix-frontend/package-lock.json ./
+RUN npm ci --omit=dev --omit=peer --ignore-scripts --no-audit --no-fund \
+    && cp -a /usr/local/lib/node_modules/npm/node_modules/semver /patches/semver
+
 FROM docker.io/swetrix/swetrix-fe:v5.5.4@sha256:29edb8211782bf6a4487d09b460861fbf740d12520920b2e608b7d990e2eb4ed AS upstream
 USER 0:0
 WORKDIR /app
@@ -12,7 +19,10 @@ RUN --network=none node /tmp/fix-oidc-popup.cjs \
         -o -path '*/node_modules/@esbuild' -o -path '*/node_modules/.bin/esbuild' \) -print -quit) \
     && test -z "$esbuild_path"
 
-FROM docker.io/library/node:26-alpine3.25@sha256:86e5f875d14818ce8131f24a3e8936c20694140045b8f03b645e60534852424e AS node
+COPY common/patch-swetrix.cjs /tmp/patch-swetrix.cjs
+RUN --network=none --mount=type=bind,from=patches,source=/patches,target=/patches \
+    node /tmp/patch-swetrix.cjs
+
 FROM docker.io/library/alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
 RUN apk add --no-cache ca-certificates libatomic libstdc++ \
     && apk upgrade --no-cache \

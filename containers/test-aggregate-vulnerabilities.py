@@ -87,6 +87,49 @@ class AggregateTest(unittest.TestCase):
         self.assertIn("LOW", low["message"]["text"])
         self.assertIn("no fix reported", low["message"]["text"])
 
+    def test_official_go_alias_keeps_the_cve_fingerprint(self):
+        index = self.artifacts.parent / "go.json"
+        go_id = "GO-2099-1001"
+        write_json(index, [{"id": go_id, "aliases": [CVE], "related": [OTHER]}])
+        self.record("grafana", DIGEST_A, trivy=[(CVE, "HIGH", "1.1")],
+                    grype=[(go_id, "Medium", ["1.2"]), (OTHER, "Low", [])])
+        report = scanner.aggregate(self.artifacts, {"grafana": DIGEST_A}, self.advisories, index)
+        first, second = report["runs"][0]["results"]
+        self.assertEqual([CVE, OTHER], [first["ruleId"], second["ruleId"]])
+        self.assertIn("1.1, 1.2 (Grype, Trivy)", first["message"]["text"])
+        self.assertEqual(hashlib.sha256(CVE.encode()).hexdigest() + ":1",
+                         first["partialFingerprints"]["primaryLocationLineHash"])
+        write_json(index, [])
+        with self.assertRaisesRegex(ValueError, "No Go advisory records"):
+            scanner.aggregate(self.artifacts, {"grafana": DIGEST_A}, self.advisories, index)
+
+    def test_only_the_mariadb_compatibility_link_is_excluded(self):
+        path = self.record("mariadb", DIGEST_A, grype=[(CVE, "High", ["1.2"])])
+        report = scanner.load(path / "grype.json")
+        false_match = report["matches"][0]
+        false_match["vulnerability"].update(namespace="nvd:cpe", description="Oracle MySQL Server")
+        false_match["artifact"] = {
+            "name": "mysql", "version": "13.1.2", "type": "binary", "purl": "pkg:generic/mysql@13.1.2",
+            "cpes": ["cpe:2.3:a:oracle:mysql:13.1.2:*:*:*:*:*:*:*"],
+            "locations": [{"path": "/usr/local/bin/mariadb", "accessPath": "/usr/local/bin/mysql"}],
+        }
+
+        def save():
+            write_json(path / "grype.json", report)
+            receipt, _ = scanner.reports(path, DIGEST_A, False)
+            write_json(path / "image-scan.json", receipt)
+
+        save()
+        self.assertEqual([], self.aggregate(mariadb=DIGEST_A)["results"])
+        self.assertEqual(1, len(scanner.load(path / "grype.json")["matches"]))
+        false_match["artifact"]["locations"][0]["path"] = "/usr/local/bin/mysql"
+        save()
+        self.assertEqual(CVE, self.aggregate(mariadb=DIGEST_A)["results"][0]["ruleId"])
+        false_match["artifact"]["locations"][0]["path"] = "/usr/local/bin/mariadb"
+        false_match["vulnerability"]["description"] = "MariaDB Server is affected"
+        save()
+        self.assertEqual(CVE, self.aggregate(mariadb=DIGEST_A)["results"][0]["ruleId"])
+
     def test_identity_survives_changes_and_empty_snapshots(self):
         self.record("nginx", DIGEST_A, trivy=[(CVE, "MEDIUM", "")])
         self.record("alloy", DIGEST_B)

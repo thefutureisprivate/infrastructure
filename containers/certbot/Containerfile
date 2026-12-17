@@ -1,10 +1,18 @@
-FROM docker.io/certbot/certbot:v5.11.0@sha256:4f127fb6dd85678252f90895a50ff724508d0623f159c8c846fb4203a012b430
+FROM docker.io/certbot/certbot:v5.12.0@sha256:dcbbd3a80e18b7f36b2c901ccacf48902a6403feab191f8cc9807a106bd0b52c AS upstream
+FROM docker.io/library/python:3.14.11-alpine3.25@sha256:fc403c2c50f4565c87acd31ec1c134cd3bbd7819a35f3018307515d7ed1f6c86
+WORKDIR /opt/certbot
+COPY --from=upstream /opt/certbot/ /opt/certbot/
+COPY --from=upstream /usr/local/lib/python3.14/site-packages/ /usr/local/lib/python3.14/site-packages/
+COPY --from=upstream /usr/local/bin/certbot /usr/local/bin/certbot
 COPY requirements.txt /tmp/nginx-certbot-requirements.txt
-RUN apk upgrade --no-cache \
+RUN apk add --no-cache libgcc libstdc++ openssl \
+    && apk upgrade --no-cache \
     && python -m pip install --no-cache-dir --require-hashes --no-deps -r /tmp/nginx-certbot-requirements.txt \
     && rm /tmp/nginx-certbot-requirements.txt \
     && python -m pip uninstall -y pip \
     && rm -rf /usr/local/lib/python3.14/ensurepip \
     && certbot plugins | grep -q dns-desec
+VOLUME ["/etc/letsencrypt", "/var/lib/letsencrypt"]
+ENTRYPOINT ["certbot"]
 ARG CERTBOT_RUNTIME_USER=0:0
 USER ${CERTBOT_RUNTIME_USER}

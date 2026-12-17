@@ -17,11 +17,14 @@ has two valid reports from the matching image. When a vulnerability disappears
 from every image, the next complete report can close its alert. When a scan or
 build fails, the workflow leaves the previous snapshot in GitHub.
 
-The GitHub-reviewed Advisory Database supplies CVE and GHSA aliases. Verified
-aliases share one canonical identifier, with CVE preferred when available.
+The GitHub-reviewed Advisory Database and the official Go vulnerability
+database supply aliases. Verified CVE, GHSA, and Go aliases share one
+canonical identifier, with CVE preferred when available.
 The identifier determines the alert fingerprint. The digest and package details
 record what was affected in the latest snapshot. Use the raw JSON artifacts for
-full scanner evidence.
+full scanner evidence. The aggregate excludes the Grype Oracle MySQL matches
+identified by MariaDB’s `mysql` compatibility link. MariaDB advisories
+and findings on independent MySQL binaries remain in scope.
 
 ## When images rebuild
 
@@ -42,10 +45,17 @@ and allocator layers. It updates the release labels, repeats the smoke test
 and both scans, and generates a new SBOM. Only the main publication job can
 attest, sign and advance a release tag.
 
-Pushes to main, scheduled checks and manual runs compare each series with
-GHCR. Missing or outdated images are built or promoted from a matching PR.
-Unchanged images are scanned again by digest. A complete snapshot includes
-both groups. This also catches missed releases after an interrupted run.
+The scheduled run at 04:23 UTC rebuilds every published image, including the
+shared allocator, from its recipe and pinned inputs without the build cache.
+Every image goes through the usual qualification, scanning and signing before
+its release tag can advance.
 
-Package repositories used by commands such as `apk upgrade` are not tracked
-inputs. To pick up those updates, change the relevant recipe or base digest.
+Pushes to main and manual runs compare each series with GHCR. Missing or
+outdated images are built or promoted from a matching PR. Unchanged images
+are scanned again by digest. A complete snapshot includes both groups.
+
+Each Alpine build records its installed APK package versions and official
+stable repositories in its image metadata. A manual run also compares that
+inventory with signed Alpine indexes and rebuilds images with available
+runtime package upgrades. Dependabot still proposes updates to pinned build
+inputs. Embedded runtimes and application libraries follow their own pins.
