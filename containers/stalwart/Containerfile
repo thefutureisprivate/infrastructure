@@ -1,6 +1,6 @@
 ARG ALLOCATOR_IMAGE=localhost/infrastructure-hardened-malloc:build
 FROM ${ALLOCATOR_IMAGE} AS allocator
-FROM docker.io/stalwartlabs/stalwart:v1.3.0-alpine@sha256:168a4ce72c244ebf7ce529c0b5bc620af21001676ea904d8f3cebc88bf970959
+FROM docker.io/stalwartlabs/stalwart:v1.3.1-alpine@sha256:f32c5de08478c5e61c588806c806fe5b9bd5996d8bda5289d1391ada7d1c43e1
 USER 0:0
 # The Quadlet grants the bind capability explicitly when running production listeners.
 RUN apk upgrade --no-cache \
