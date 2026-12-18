@@ -21,7 +21,7 @@ unzip -q /tmp/saxon.zip -d /opt/saxon
 javac -cp '/opt/saxon/*:/opt/saxon/lib/*' -d /opt/saxon /tmp/InvoiceXslt.java
 SH
 
-FROM docker.io/dunglas/frankenphp:1.14.1-php8.5-alpine@sha256:8870212ca8490c94509d5410f6bd7414298234b515b13d5bf68eb0f09a742414
+FROM docker.io/dunglas/frankenphp:1.14.2-php8.5-alpine@sha256:1bc06e68b544a4b195fc9ca41e5720637861ce44c8d47e2cd760d3f56a7ecb00
 
 USER 0:0
 RUN --mount=type=bind,source=common/upgrade-alpine,target=/tmp/upgrade-alpine \
