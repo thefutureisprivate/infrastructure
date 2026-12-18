@@ -1,4 +1,4 @@
-FROM ghcr.io/matter-js/matterjs-server:1.6.1@sha256:5591f9f65926ca4b13b34cfd9c9888cb9d9ee9f147fe0b04c8e025cbeeee0eb7 AS upstream
+FROM ghcr.io/matter-js/matterjs-server:1.6.2@sha256:586a52ccca1f6818f852751c0df6668a5111fc25384bb24478a27b566b994dbb AS upstream
 # The upstream npm packages already include musl builds. Discard local glibc build outputs before copying.
 USER 0:0
 RUN --network=none find /app/node_modules -type f -name '*.node' ! -path '*/linux-x64/*.musl.node' -delete \
