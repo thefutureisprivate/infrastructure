@@ -22,7 +22,12 @@ RUN apk add --no-cache ca-certificates chromium ffmpeg font-dejavu font-liberati
 WORKDIR /app
 COPY --from=node /usr/local/bin/node /usr/local/bin/node
 COPY --from=upstream /app/ /app/
-ENV HOME=/tmp PLAYWRIGHT_BROWSERS_PATH=/usr/local/share/playwright
+# Preserve upstream non-secret defaults when copying the app to a fresh base.
+ENV HOME=/tmp PLAYWRIGHT_BROWSERS_PATH=/usr/local/share/playwright \
+    LANG=C.UTF-8 LC_ALL=C.UTF-8 TZ=UTC NODE_ENV=production \
+    REDIS_HOST=localhost REDIS_PORT=6379 \
+    CLICKHOUSE_HOST=http://localhost CLICKHOUSE_PORT=8123 CLICKHOUSE_USER=default CLICKHOUSE_DATABASE=analytics \
+    OIDC_ENABLED=false OIDC_ONLY_AUTH=false IS_PRIMARY_NODE=true
 # Preserve the upstream replay request filter and use Alpine's browser and encoder.
 RUN replay=node_modules/rrvideo/build/index.js \
     && test "$(grep -Fc 'playwright_1.chromium.launch({' "$replay")" = 1 \
