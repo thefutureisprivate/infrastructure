@@ -44,7 +44,7 @@ python3 -m pip wheel --verbose --no-cache-dir --no-deps --wheel-dir /wheels .
 SH
 
 FROM python AS vector
-RUN apk add --no-cache build-base curl gettext git jq sqlite-dev
+RUN apk add --no-cache build-base curl gettext git gnupg sqlite-dev
 WORKDIR /src/sqlite-vec
 RUN --mount=type=bind,from=upstream,source=/usr/local/lib/python3.14/site-packages,target=/tmp/upstream-site <<'SH'
 set -eu
@@ -57,9 +57,13 @@ git init --quiet .
 git -c transfer.fsckObjects=true fetch --quiet --no-tags --depth=1 https://github.com/stumpylog/sqlite-vec.git "refs/tags/v$version"
 tag=$(git rev-parse FETCH_HEAD)
 revision=$(git rev-parse 'FETCH_HEAD^{commit}')
-curl -fsSLo /tmp/tag.json "https://api.github.com/repos/stumpylog/sqlite-vec/git/tags/$tag"
-jq -e --arg tag "v$version" --arg revision "$revision" '
-    .tag == $tag and .object.sha == $revision and .verification.verified' /tmp/tag.json >/dev/null
+# Verify the signed release locally, independent of the shared GitHub API quota.
+export GNUPGHOME=$(mktemp -d)
+curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 https://github.com/stumpylog.gpg -o /tmp/stumpylog.gpg
+gpg --batch --import /tmp/stumpylog.gpg
+git verify-tag --raw "$tag" 2>/tmp/tag.status
+grep -q '^\[GNUPG:\] VALIDSIG D2A452D7C5CEE84AB973E02D1985EBC88CD8A092 ' /tmp/tag.status
+test "$(git cat-file tag "$tag" | sed -n '1,3p')" = "$(printf 'object %s\ntype commit\ntag v%s' "$revision" "$version")"
 git checkout --quiet --detach "$revision"
 make loadable
 install -Dm0755 dist/vec0.so /output/sqlite_vec/vec0.so
