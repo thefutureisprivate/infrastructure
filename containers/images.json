@@ -21,6 +21,6 @@
   {"image":"step-ca","allocator":true,"series":"0.31","version-image":"docker.io/smallstep/step-ca","inputs":["containers/common/fetch-go-release"]},
   {"image":"swetrix-api","series":"5","version-image":"docker.io/swetrix/swetrix-api","inputs":["containers/common/patch-swetrix.cjs"]},
   {"image":"swetrix-frontend","series":"5","version-image":"docker.io/swetrix/swetrix-fe","inputs":["containers/common/patch-swetrix.cjs"]},
-  {"image":"temurin","allocator":true,"series":"25","version-image":"docker.io/library/eclipse-temurin"},
-  {"image":"valkey","allocator":true,"series":"9","version-image":"docker.io/valkey/valkey"}
+  {"image":"temurin","series":"25","version-image":"docker.io/library/eclipse-temurin"},
+  {"image":"valkey","series":"9","version-image":"docker.io/valkey/valkey"}
 ]

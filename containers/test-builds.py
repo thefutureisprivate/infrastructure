@@ -102,8 +102,8 @@ class SelectionTest(unittest.TestCase):
         newer = planner.inventory(self.files, CATALOG, "c" * 40, SERIES)
         self.assertEqual(builds(planner.plan(newer, self.base)), {ALLOCATOR} | self.consumers)
         with patch.object(planner, "published", return_value=DIGEST):
-            selected = planner.plan(self.change("containers/valkey/Containerfile"), self.base)
-        self.assertEqual(builds(selected), {"valkey"})
+            selected = planner.plan(self.change("containers/mosquitto/Containerfile"), self.base)
+        self.assertEqual(builds(selected), {"mosquitto"})
         self.assertEqual(selected["allocator-digest"], DIGEST)
 
     def test_series_change_is_local_to_image(self):
