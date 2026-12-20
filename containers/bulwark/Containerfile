@@ -1,0 +1,49 @@
+# The vendor image supplies only the manifest for version tracking. Build
+# the full server and browser bundles from the corresponding pinned source.
+FROM ghcr.io/bulwarkmail/webmail:1.24.0@sha256:2c5bac7b20e0480090997c20145b693b5f9e4e4bab58609b3532f143c65f5399 AS reference
+
+FROM docker.io/library/node:26.15.1-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33 AS node
+RUN sed -i 's|http://|https://|g' /etc/apk/repositories && apk upgrade --no-cache
+
+FROM node AS build
+RUN apk add --no-cache git && install -d -o 1000 -g 1000 /app
+COPY --from=reference /app/package.json /tmp/reference.json
+WORKDIR /app
+USER 1000:1000
+ENV GIT_COMMIT=fc1ecda73387476c556d7b89c6d8fae23fd4bbfd NEXT_TELEMETRY_DISABLED=1
+RUN <<'SH'
+set -eu
+version=$(node -p 'require("/tmp/reference.json").version')
+git init -q
+git -c transfer.fsckObjects=true fetch -q --no-tags --depth=1 https://github.com/bulwarkmail/webmail.git "refs/tags/$version"
+test "$(git rev-parse 'FETCH_HEAD^{commit}')" = "$GIT_COMMIT"
+git checkout -q --detach "$GIT_COMMIT"
+test "$(cat VERSION)" = "$version"
+cmp package.json /tmp/reference.json
+rm -rf .git app/api/dev-jmap integration
+find . \( -name __tests__ -o -name '*.test.ts' -o -name '*.test.tsx' \) -prune -exec rm -rf {} \;
+npm ci --ignore-scripts --no-audit --no-fund
+SH
+RUN --network=none <<'SH'
+set -eu
+node scripts/build-pst-worker.mjs
+node scripts/build-store-worker.mjs
+node scripts/build-plugin-sandbox.mjs
+NODE_OPTIONS=--max-old-space-size=4096 node node_modules/next/dist/bin/next build --webpack
+node scripts/standalone-guard.mjs
+node scripts/sourcemaps.mjs collect --out /tmp/maps .next/static .next/standalone
+node scripts/sourcemaps.mjs check .next/static .next/standalone public
+SH
+
+FROM node
+WORKDIR /app
+RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx \
+    && install -d -o 1000 -g 1000 -m 0700 /app/data /app/.next/cache
+COPY --from=build /app/public ./public
+COPY --from=build /app/.next/standalone ./
+COPY --from=build /app/.next/static ./.next/static
+COPY --from=build /app/scripts/healthcheck.mjs /app/LICENSE /app/NOTICE ./
+ENV NODE_ENV=production NEXT_TELEMETRY_DISABLED=1 PORT=3000 HOSTNAME=0.0.0.0
+USER 1000:1000
+EXPOSE 3000
+CMD ["node", "server.js"]

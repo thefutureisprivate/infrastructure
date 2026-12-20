@@ -80,6 +80,15 @@ case "$target" in
 esac
 
 case "$target" in
+    bulwark)
+        container=$("${sandbox[@]}" run --detach "${policy[@]}" \
+            --tmpfs /app/data:rw,mode=0700,uid=1000,gid=1000 \
+            --tmpfs /app/.next/cache:rw,mode=0700,uid=1000,gid=1000 \
+            -e JMAP_SERVER_URL=https://mail.example.invalid \
+            -e "SESSION_SECRET=$(openssl rand -hex 32)" \
+            -e BULWARK_TELEMETRY=off -e BULWARK_UPDATE_CHECK=off "$image")
+        check=(node healthcheck.mjs)
+        ;;
     alloy)
         # shellcheck disable=SC2016
         probe /bin/sh -ec '
@@ -510,6 +519,16 @@ case "$target" in
 esac
 
 case "$target" in
+    bulwark)
+        podman exec "$container" node --input-type=module -e '
+            import assert from "node:assert/strict";
+            const get = path => fetch("http://127.0.0.1:3000" + path, { signal: AbortSignal.timeout(6000) });
+            const status = await (await get("/api/setup/status")).json();
+            assert.equal(status.state, "env-managed");
+            assert.equal(status.authenticated, false);
+            assert.equal((await get("/login")).status, 200);
+        '
+        ;;
     emdash)
         podman exec "$container" node --input-type=module -e '
             import assert from "node:assert/strict";

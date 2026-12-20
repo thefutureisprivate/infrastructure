@@ -41,6 +41,7 @@ updates:
   - package-ecosystem: "docker"
     directories:
       - "/containers/alloy"
+      - "/containers/bulwark"
       - "/containers/certbot"
       - "/containers/clickhouse"
       - "/containers/common/apk-probe"

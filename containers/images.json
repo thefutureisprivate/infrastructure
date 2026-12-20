@@ -1,5 +1,6 @@
 [
   {"image":"alloy","series":"1","version-image":"docker.io/grafana/alloy"},
+  {"image":"bulwark","context":"containers/bulwark","series":"1","version-image":"ghcr.io/bulwarkmail/webmail"},
   {"image":"certbot","context":"containers/certbot","series":"5","version-image":"docker.io/certbot/certbot"},
   {"image":"clickhouse","series":"26","version-image":"docker.io/clickhouse/clickhouse-server"},
   {"image":"crowdsec","allocator":true,"series":"1","version-image":"docker.io/crowdsecurity/crowdsec","inputs":["containers/common/fetch-go-release"]},

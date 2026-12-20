@@ -90,7 +90,8 @@ class SelectionTest(unittest.TestCase):
             "containers/common/fetch-go-release": {"crowdsec", "step-ca"},
             "containers/common/check-elf": {ALLOCATOR, "nginx"} | self.consumers,
             ".github/workflows/actions.lock": set(self.base),
-            "containers/.dockerignore": self.base.keys() - {"certbot", "emdash"},
+            "containers/.dockerignore": self.base.keys() - {"bulwark", "certbot", "emdash"},
+            "containers/bulwark/Containerfile": {"bulwark"},
             "containers/hardened-malloc/select-release": {ALLOCATOR} | self.consumers,
         }
         with patch.object(planner, "published", return_value=DIGEST):
