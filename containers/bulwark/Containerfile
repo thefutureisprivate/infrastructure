@@ -24,6 +24,17 @@ rm -rf .git app/api/dev-jmap integration
 find . \( -name __tests__ -o -name '*.test.ts' -o -name '*.test.tsx' \) -prune -exec rm -rf {} \;
 npm ci --ignore-scripts --no-audit --no-fund
 SH
+# Next's hosted font loader otherwise downloads unpinned CSS during compilation.
+RUN <<'SH'
+set -eu
+font=https://raw.githubusercontent.com/google/fonts/ba5b6e57f9ba58c967fbe54dafb5eaa12fcc77c9/ofl/hankengrotesk
+wget -qO 'app/(main)/hanken.ttf' "$font/HankenGrotesk%5Bwght%5D.ttf"
+wget -qO public/hanken-OFL.txt "$font/OFL.txt"
+echo '813b3f8fa0965405669a89b38e51bbefd95eef6b8e20d1cb2d8c10cce062662f  app/(main)/hanken.ttf' | sha256sum -c -
+echo 'e02ccb89a86839b22feff7872ff5cc355cc0f58318d29eee20e2cf83a612f16d  public/hanken-OFL.txt' | sha256sum -c -
+sed -i 's|{ Hanken_Grotesk } from "next/font/google"|localFont from "next/font/local"|;s/Hanken_Grotesk({/localFont({/;s|subsets: \["latin", "latin-ext"\]|src: "./hanken.ttf", weight: "100 900"|' 'app/(main)/layout.tsx'
+grep -q 'src: "./hanken.ttf"' 'app/(main)/layout.tsx'
+SH
 RUN --network=none <<'SH'
 set -eu
 node scripts/build-pst-worker.mjs

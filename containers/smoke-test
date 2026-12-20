@@ -82,8 +82,8 @@ esac
 case "$target" in
     bulwark)
         container=$("${sandbox[@]}" run --detach "${policy[@]}" \
-            --tmpfs /app/data:rw,mode=0700,uid=1000,gid=1000 \
-            --tmpfs /app/.next/cache:rw,mode=0700,uid=1000,gid=1000 \
+            --tmpfs /app/data:rw,mode=1777,nosuid,nodev,noexec \
+            --tmpfs /app/.next/cache:rw,mode=1777,nosuid,nodev,noexec \
             -e JMAP_SERVER_URL=https://mail.example.invalid \
             -e "SESSION_SECRET=$(openssl rand -hex 32)" \
             -e BULWARK_TELEMETRY=off -e BULWARK_UPDATE_CHECK=off "$image")
@@ -523,9 +523,9 @@ case "$target" in
         podman exec "$container" node --input-type=module -e '
             import assert from "node:assert/strict";
             const get = path => fetch("http://127.0.0.1:3000" + path, { signal: AbortSignal.timeout(6000) });
-            const status = await (await get("/api/setup/status")).json();
-            assert.equal(status.state, "env-managed");
-            assert.equal(status.authenticated, false);
+            assert.equal((await get("/api/setup/status")).status, 404);
+            const config = await (await get("/api/config")).json();
+            assert.equal(config.jmapServerUrl, "https://mail.example.invalid");
             assert.equal((await get("/login")).status, 200);
         '
         ;;
