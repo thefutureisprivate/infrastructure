@@ -59,6 +59,12 @@ esac
 umask 0077
 exec "$@"
 ENTRYPOINT
+# For container-to-container clients, start valkey-server with this profile
+# and mount an ACL with a password hash for the default user. Fail closed if absent.
+COPY --chmod=0444 <<'CLIENTS' /etc/valkey/clients.conf
+protected-mode yes
+aclfile /run/secrets/valkey.acl
+CLIENTS
 WORKDIR /data
 USER 999:999
 EXPOSE 6379

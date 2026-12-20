@@ -527,6 +527,22 @@ case "$target" in
         chmod 0755 "$work"
         printf 'bind 127.0.0.1\nsave ""\nappendonly no\nmaxmemory 96mb\nmaxmemory-policy noeviction\n' >"$work/redis.conf"
         chmod 0644 "$work/redis.conf"
+        # Loopback PING alone passes even when protected mode denies peers.
+        # Check the password-bearing profile with the same non-default runtime UID.
+        password_hash=$(printf '%s' test-only-local | sha256sum | cut -d' ' -f1)
+        printf 'user default on #%s ~* &* +@all\n' "$password_hash" >"$work/valkey.acl"
+        chmod 0444 "$work/valkey.acl"
+        container=$("${sandbox[@]}" run --detach "${policy[@]}" --user 1000:1000 \
+            --tmpfs /data:rw,mode=1777 --volume "$work/valkey.acl:/run/secrets/valkey.acl:ro" \
+            "$image" valkey-server /etc/valkey/clients.conf --appendonly yes --maxmemory 64mb)
+        wait_for_check env VALKEYCLI_AUTH=test-only-local valkey-cli PING
+        [[ $(podman exec "$container" valkey-cli --raw PING 2>&1) == *NOAUTH* ]]
+        client=(podman exec -e VALKEYCLI_AUTH=test-only-local "$container" valkey-cli --raw)
+        [[ $("${client[@]}" PING) == PONG ]]
+        [[ $("${client[@]}" CONFIG GET protected-mode) == $'protected-mode\nyes' ]]
+        [[ $("${client[@]}" ACL GETUSER default) == *"$password_hash"* ]]
+        podman rm --force --time 3 "$container" >/dev/null
+        container=
         for command in explicit config; do
             args=(/run/redis.conf)
             if [[ $command == explicit ]]; then args=(valkey-server "${args[@]}"); fi
