@@ -1,5 +1,5 @@
 # Use the server line qualified with the sandboxed SQL and HTTP probes.
-FROM docker.io/clickhouse/clickhouse-server:26.8.59.11-alpine@sha256:6d456868a9cffa2ca5e6198314664aaa8194771046a64a74b46021585286bb64
+FROM docker.io/clickhouse/clickhouse-server:26.12.2.9-alpine@sha256:583fb1b23285eb7b2be76836b41b54155244540e53b1e40bd61d96c9845b894a
 USER 0:0
 RUN apk upgrade --no-cache
 USER 101:101
