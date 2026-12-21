@@ -55,6 +55,9 @@ ln -s /app/storage /var/www/html/storage
 chown -R 999:999 /config /data
 SH
 
+# Laravel starts Artisan children using Symfony's PHP executable finder.
+# The FrankenPHP binary itself requires a php-cli subcommand.
+ENV PHP_BINARY=/usr/local/bin/php
 WORKDIR /app
 USER 999:999
 EXPOSE 8000
