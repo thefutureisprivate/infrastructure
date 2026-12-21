@@ -168,12 +168,6 @@ case "$target" in
 <?php
 require "/app/vendor/autoload.php";
 require "/app/bootstrap/app.php";
-$command = Illuminate\Console\Application::formatCommandString("--version");
-exec($command, $output, $status);
-if ($status !== 0 || !str_contains(implode("\n", $output), "Laravel Framework")) {
-    fwrite(STDERR, "Cannot start an Artisan child from FrankenPHP".PHP_EOL);
-    exit(1);
-}
 $xml = <<<XML
 <Invoice xmlns="urn:oasis:names:specification:ubl:schema:xsd:Invoice-2"
     xmlns:cbc="urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2">

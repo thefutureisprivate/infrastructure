@@ -60,6 +60,19 @@ SH
 ENV PHP_BINARY=/usr/local/bin/php
 WORKDIR /app
 USER 999:999
+RUN --network=none <<'SH'
+set -eu
+frankenphp php-cli -r '
+require "/app/vendor/autoload.php";
+require "/app/bootstrap/app.php";
+$command = Illuminate\Console\Application::formatCommandString("--version");
+exec($command, $output, $status);
+if ($status !== 0 || !str_contains(implode("\n", $output), "Laravel Framework")) {
+    fwrite(STDERR, "Cannot start an Artisan child from FrankenPHP".PHP_EOL);
+    exit(1);
+}
+'
+SH
 EXPOSE 8000
 ENTRYPOINT ["/usr/local/bin/init.sh"]
 CMD ["frankenphp", "php-cli", "artisan", "octane:frankenphp"]
