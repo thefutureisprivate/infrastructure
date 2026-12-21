@@ -106,7 +106,13 @@ class SelectionTest(unittest.TestCase):
             "containers/common/fetch-go-release": {"crowdsec", "step-ca"},
             "containers/common/check-elf": {ALLOCATOR, "nginx"} | self.consumers,
             ".github/workflows/actions.lock": set(self.base),
-            "containers/.dockerignore": self.base.keys() - {"bulwark", "certbot", "emdash"},
+            "containers/.dockerignore": self.base.keys() - {
+                "bulwark", "certbot", "emdash", "ente-server", "ente-web", "garage", "postgres",
+            },
+            "containers/ente-server/Containerfile": {"ente-server"},
+            "containers/ente-web/Containerfile": {"ente-web"},
+            "containers/garage/Containerfile": {"garage"},
+            "containers/postgres/Containerfile": {"postgres"},
             "containers/bulwark/Containerfile": {"bulwark"},
             "containers/hardened-malloc/select-release": {ALLOCATOR} | self.consumers,
         }
