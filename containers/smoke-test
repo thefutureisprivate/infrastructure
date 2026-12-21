@@ -80,6 +80,65 @@ case "$target" in
 esac
 
 case "$target" in
+    ente-server)
+        # This offline check must fail before any database connection.
+        probe /bin/sh -ec '
+            test -s /configurations/local.yaml
+            test -d /migrations && test -d /mail-templates && test -d /web-templates
+            if ENTE_KEY_ENCRYPTION="invalid!" /museum >/tmp/startup 2>&1; then exit 1; fi
+            grep -q "Could not decode email-encryption-key" /tmp/startup'
+        ;;
+    ente-web)
+        cat >"$work/nginx.conf" <<'CONF'
+pid /tmp/nginx.pid;
+error_log stderr;
+events {}
+http {
+    access_log off;
+    client_body_temp_path /tmp/body;
+    proxy_temp_path /tmp/proxy;
+    fastcgi_temp_path /tmp/fastcgi;
+    uwsgi_temp_path /tmp/uwsgi;
+    scgi_temp_path /tmp/scgi;
+    server {
+        listen 8080;
+        root /out/photos;
+        location / { try_files $uri $uri.html /index.html; }
+    }
+}
+CONF
+        chmod 644 "$work/nginx.conf"
+        container=$("${sandbox[@]}" run --detach "${policy[@]}" \
+            -v "$work/nginx.conf:/tmp/nginx.conf:ro" "$image" -c /tmp/nginx.conf -g 'daemon off;')
+        check=(sh -ec 'test -s /out/accounts/index.html && test -s /out/albums/index.html &&
+            wget -qO- http://127.0.0.1:8080/ | grep -iq "<html"')
+        ;;
+    garage)
+        cat >"$work/garage.toml" <<'CONF'
+metadata_dir = "/tmp/meta"
+data_dir = "/tmp/data"
+db_engine = "sqlite"
+replication_factor = 1
+rpc_bind_addr = "127.0.0.1:3901"
+rpc_public_addr = "127.0.0.1:3901"
+[s3_api]
+s3_region = "garage"
+api_bind_addr = "127.0.0.1:3900"
+CONF
+        chmod 644 "$work/garage.toml"
+        container=$("${sandbox[@]}" run --detach "${policy[@]}" \
+            -v "$work/garage.toml:/etc/garage.toml:ro" -e "GARAGE_RPC_SECRET=$(openssl rand -hex 32)" \
+            -e "GARAGE_DEFAULT_ACCESS_KEY=GK$(openssl rand -hex 16)" \
+            -e "GARAGE_DEFAULT_SECRET_KEY=$(openssl rand -hex 32)" -e GARAGE_DEFAULT_BUCKET=photos \
+            "$image" server --single-node --default-bucket)
+        check=(/garage bucket info photos)
+        ;;
+    postgres)
+        container=$("${sandbox[@]}" run --detach "${policy[@]}" \
+            --tmpfs /var/lib/postgresql/data:rw,mode=1777 --tmpfs /var/run/postgresql:rw,mode=1777 \
+            -e "POSTGRES_PASSWORD=$(openssl rand -hex 32)" "$image")
+        check=(sh -ec 'pg_isready -h 127.0.0.1 && psql -U postgres -Atc "SELECT 42" | grep -Fx 42')
+        ;;
     bulwark)
         container=$("${sandbox[@]}" run --detach "${policy[@]}" \
             --tmpfs /app/data:rw,mode=1777,nosuid,nodev,noexec \

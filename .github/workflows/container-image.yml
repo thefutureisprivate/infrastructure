@@ -182,6 +182,12 @@ jobs:
             if [[ $alias == AS ]]; then stages["$stage"]=true; fi
           done <"$recipe"
 
+          # Ente publishes rolling images with digest pins and no numeric tags.
+          # Series 1 tracks our current Museum and static web layout.
+          if [[ $TARGET == ente-server || $TARGET == ente-web ]]; then
+            [[ $upstream_version == latest && $RELEASE_SERIES == 1 ]]
+            upstream_version=1
+          fi
           if [[ $TARGET == emdash ]]; then
             upstream_version=$(jq -er '.packages["node_modules/emdash"].version' "$context/package-lock.json")
           fi

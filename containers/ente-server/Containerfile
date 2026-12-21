@@ -1,0 +1,12 @@
+FROM ghcr.io/ente/server:latest@sha256:a6017ea58c2499bc0c5818d368093e1e8e68fcc8c261c6c49cdcc981a03996e4 AS upstream
+
+FROM docker.io/library/alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
+RUN apk upgrade --no-cache && apk add --no-cache ca-certificates tzdata
+COPY --from=upstream /museum /museum
+COPY --from=upstream /migrations/ /migrations/
+COPY --from=upstream /configurations/ /configurations/
+COPY --from=upstream /mail-templates/ /mail-templates/
+COPY --from=upstream /web-templates/ /web-templates/
+USER 1000:1000
+EXPOSE 8080
+CMD ["/museum"]

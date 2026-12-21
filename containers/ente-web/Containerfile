@@ -1,0 +1,11 @@
+FROM ghcr.io/ente/web:latest@sha256:c3b9919b5637da0937fcc6eccde9e3093fbcd4debee9c652e04957e28e5ae0d2 AS upstream
+
+FROM docker.io/library/nginx:1.30.9-alpine@sha256:f4d899d80aace5e118306956588eb256be0a1bcac97058d98e4788cd1c9082d5
+RUN apk upgrade --no-cache && nginx -V 2>&1 | grep -q -- --with-http_sub_module
+COPY --from=upstream /out/photos/ /out/photos/
+COPY --from=upstream /out/accounts/ /out/accounts/
+COPY --from=upstream /out/albums/ /out/albums/
+# The operator supplies a read-only NGINX configuration with the API origin.
+USER 101:101
+ENTRYPOINT ["/usr/sbin/nginx"]
+CMD ["-g", "daemon off;"]

@@ -1,0 +1,9 @@
+FROM docker.io/dxflrs/garage:v2.6.0@sha256:4b5a318fc9fe2fbec5d3af590eeafe05d83492e6411266fa0b9e215c20264013 AS upstream
+
+FROM docker.io/library/alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
+RUN apk upgrade --no-cache && apk add --no-cache ca-certificates
+COPY --from=upstream /garage /garage
+USER 1000:1000
+EXPOSE 3900
+ENTRYPOINT ["/garage"]
+CMD ["server"]
