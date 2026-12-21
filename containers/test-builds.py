@@ -45,6 +45,22 @@ class SelectionTest(unittest.TestCase):
         self.assertEqual(builds(release), {"clickhouse"})
         self.assertEqual({r["image"] for r in release["rescan"]}, images.keys() - {"clickhouse"})
 
+    def test_ghcr_denied_anonymous_token_rebuilds_but_never_verifies(self):
+        image = self.base["bulwark"]
+        error = "Requesting bearer token: received unexpected HTTP status: 403 Forbidden"
+        with patch.object(planner.subprocess, "run", return_value=subprocess.CompletedProcess([], 1, "", error)):
+            self.assertIsNone(planner.published(image))
+            with self.assertRaisesRegex(RuntimeError, "403 Forbidden"):
+                planner.inspect(image)
+
+    def test_unrelated_registry_errors_still_stop_selection(self):
+        for error in ("reading manifest: 403 Forbidden", "TLS verification failed", "502 Bad Gateway"):
+            with self.subTest(error=error), patch.object(
+                planner.subprocess, "run", return_value=subprocess.CompletedProcess([], 1, "", error)
+            ):
+                with self.assertRaisesRegex(RuntimeError, "Cannot inspect"):
+                    planner.published(self.base["bulwark"])
+
     def test_no_op_and_unpublished_changes(self):
         self.assertFalse(builds(planner.plan(self.change("containers/SECURITY.md"), self.base)))
         with patch.object(planner, "published", return_value=DIGEST):
@@ -163,7 +179,8 @@ class AlpineRefreshTest(unittest.TestCase):
         selection = SelectionTest()
         selection.setUp()
 
-        def registry(image):
+        def registry(image, *, selecting):
+            self.assertTrue(selecting)
             labels = {"io.napiany.build-inputs": image["key"]}
             if image["image"] in {"nginx", "grafana"}:
                 labels[planner.apk_refresh.LABEL] = image["image"]

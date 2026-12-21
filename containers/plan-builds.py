@@ -61,12 +61,19 @@ def inventory(files, images, tag, series):
     return result
 
 
-def inspect(image):
+def inspect(image, *, selecting=False):
     ref = f"docker://ghcr.io/{REPOSITORY}/{image['image']}:{image['series']}"
     result = subprocess.run(["skopeo", "inspect", "--retry-times", "3", "--no-tags", ref],
                             capture_output=True, text=True, timeout=100)
     if result.returncode == 2:
         return None  # The release tag does not exist yet.
+    # A new GHCR package can deny the anonymous pull token before the first
+    # manifest exists. This is a cache miss for build selection only. The
+    # authenticated promotion and final digest checks must still succeed.
+    if (selecting and result.returncode == 1
+            and "Requesting bearer token: received unexpected HTTP status: 403 Forbidden" in result.stderr):
+        print(f"::notice::No anonymous pull token for {ref}. Building from source.", file=sys.stderr)
+        return None
     if result.returncode:
         raise RuntimeError(f"Cannot inspect {ref}: {result.stderr}")
     info = json.loads(result.stdout)
@@ -80,7 +87,7 @@ def inspect(image):
 
 
 def published(image, probe=None):
-    info = inspect(image)
+    info = inspect(image, selecting=True)
     if info and info["Labels"].get("io.napiany.build-inputs") == image["key"]:
         if probe:
             updates = apk_refresh.available_updates(info["Labels"].get(apk_refresh.LABEL), probe)
