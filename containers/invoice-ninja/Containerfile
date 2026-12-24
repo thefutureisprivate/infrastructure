@@ -1,4 +1,4 @@
-FROM docker.io/invoiceninja/invoiceninja-octane:5.14.1@sha256:349ecf508c6a292eb81a72dd8c720330592dd4bd35be6682b1b72f6cc9f31a69 AS upstream
+FROM docker.io/invoiceninja/invoiceninja-octane:5.14.1@sha256:3dfae62ff91657b7cf48dbc52d9fbcef5662105117430ad33ffcc02f47369a99 AS upstream
 RUN --network=none php -r '$processor = new Saxon\SaxonProcessor(); echo $processor->version(), "\n";' \
     | sed -nE 's/^SaxonC-HE ([0-9]+)\.([0-9]+)(\.[0-9]+)? from Saxonica$/SaxonHE\1-\2/p' > /tmp/saxon-release \
     && test -s /tmp/saxon-release
