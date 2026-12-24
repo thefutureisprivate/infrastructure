@@ -10,7 +10,7 @@ RUN apk add --no-cache git && install -d -o 1000 -g 1000 /app
 COPY --from=reference /app/package.json /tmp/reference.json
 WORKDIR /app
 USER 1000:1000
-ENV GIT_COMMIT=fc1ecda73387476c556d7b89c6d8fae23fd4bbfd NEXT_TELEMETRY_DISABLED=1
+ENV GIT_COMMIT=707d198c5712ea6424f7efdaf0fb3b5970cc3af1 NEXT_TELEMETRY_DISABLED=1
 RUN <<'SH'
 set -eu
 version=$(node -p 'require("/tmp/reference.json").version')
