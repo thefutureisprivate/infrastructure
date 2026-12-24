@@ -1,6 +1,6 @@
 # The vendor image supplies only the manifest for version tracking. Build
 # the full server and browser bundles from the corresponding pinned source.
-FROM ghcr.io/bulwarkmail/webmail:1.24.0@sha256:2c5bac7b20e0480090997c20145b693b5f9e4e4bab58609b3532f143c65f5399 AS reference
+FROM ghcr.io/bulwarkmail/webmail:1.25.1@sha256:d189335476743d47350d49fe1c2b30d31c15e288d0267e3f6f794896c6214295 AS reference
 
 FROM docker.io/library/node:26.15.1-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33 AS node
 RUN sed -i 's|http://|https://|g' /etc/apk/repositories && apk upgrade --no-cache
