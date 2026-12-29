@@ -1,7 +1,7 @@
 # ARG ALLOCATOR_IMAGE=localhost/infrastructure-hardened-malloc:build
 # FROM ${ALLOCATOR_IMAGE} AS allocator
 FROM docker.io/library/python:3.14.11-alpine3.25@sha256:fc403c2c50f4565c87acd31ec1c134cd3bbd7819a35f3018307515d7ed1f6c86 AS python
-FROM ghcr.io/home-assistant/home-assistant:2026.12.3@sha256:fa89e5dd48140095bf5294949a4c8fdf5fd1bcf25bd2ef5b94638a68a140bbae
+FROM ghcr.io/home-assistant/home-assistant:2026.12.4@sha256:c3df3045f5b54ba0d889fe0f584284fb0c0feb249e2cfd93c1908e831d6cbfea
 USER 0:0
 COPY common/upgrade-alpine /tmp/upgrade-alpine
 RUN sh /tmp/upgrade-alpine && rm /tmp/upgrade-alpine
